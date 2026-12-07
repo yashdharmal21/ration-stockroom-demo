@@ -173,6 +173,25 @@ test('Excel import, issuing stock and reporting in the hosted Worker',async()=>{
   const corrected=(await ok(await call('reports?month='+month,admin))).monthly;
   assert.ok(corrected.every(row=>row[12]==='Yes' && row[13]==='admin' && row[14]===reason));
   assert.equal((await ok(await call('holder?key=RC-TEST',admin))).holder.issued.Rice,0);
+  const salesExports=[
+    ['daily','Daily Sales'],['monthly','Monthly Sales'],['workbook','All Sales'],
+    ['workbook','Daily Sales'],['workbook','Monthly Sales'],
+  ];
+  for (const [kind,sheet] of salesExports) {
+    const path='workbook?kind='+kind+'&day='+day+'&month='+month;
+    const active=await call(path,admin);
+    const audit=await call(path+'&includeReversed=1',admin);
+    assert.equal(active.status,200);
+    assert.equal(audit.status,200);
+    const activeBook=XLSX.read(await active.arrayBuffer());
+    const auditBook=XLSX.read(await audit.arrayBuffer());
+    const activeRows=XLSX.utils.sheet_to_json(activeBook.Sheets[sheet],{header:1});
+    const auditRows=XLSX.utils.sheet_to_json(auditBook.Sheets[sheet],{header:1});
+    assert.equal(activeRows.length,1);
+    assert.equal(auditRows.length,corrected.length+1);
+    const reversed=auditRows[0].indexOf('Reversed');
+    assert.ok(auditRows.slice(1).every(row=>row[reversed]==='Yes'));
+  }
   const wholeVisit={request_id:'SYNTHETIC-WHOLE-VISIT',holder:'RC-TEST',month,
     lines:{Rice:{status:'sell',kg:'1'},Jowar:{status:'sell',kg:'0.500'}}};
   await ok(await call('sales',operator,wholeVisit));

@@ -25,7 +25,8 @@
     return code.createDataURL(6,24);
   }
 
-  const workbookUrl = (kind,{day,month}) => '/api/workbook?' + new URLSearchParams({kind,day,month});
+  const workbookUrl = (kind,{day,month,includeReversed=false}) => '/api/workbook?' +
+    new URLSearchParams({kind,day,month,includeReversed:includeReversed?'1':'0'});
 
   async function exportFile(kind, filters) {
     const response = await fetch(workbookUrl(kind,filters),{cache:'no-store'});

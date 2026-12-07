@@ -391,13 +391,13 @@
     else db.staff.push(values);
   }
 
-  function sales(db, property, filter) {
+  function sales(db, property, filter, includeReversed = true) {
     const periodOf = {
       day: (visit) => visit.stamp.slice(0,10),
       salesMonth: (visit) => visit.stamp.slice(0,7),
     }[property];
     return db.visits.slice().reverse().filter((visit) => !filter || periodOf(visit) === filter)
-      .flatMap(visit=>visit.lines.map(line=>{
+      .flatMap(visit=>(includeReversed ? visit.lines : activeLines(visit)).map(line=>{
         const correction=line.reversal;
         const reversed=Boolean(visit.reversed || correction);
         return [visit.stamp.slice(0,10),visit.month,visit.id,visit.holder,visit.name,visit.rc,line.item,line.grams/1000,
@@ -705,7 +705,7 @@
     return code.createDataURL(6,24);
   }
 
-  function exportFile(kind,{day,month}) {
+  function exportFile(kind,{day,month,includeReversed=false}) {
     const db = read();
     requireStaff(db,true);
     const library = excel();
@@ -724,13 +724,13 @@
     }
     if (kind === 'daily' || kind === 'monthly') {
       const daily=kind==='daily';
-      add(daily?'Daily Sales':'Monthly Sales',salesColumns,sales(db,daily?'day':'salesMonth',daily?day:month));
+      add(daily?'Daily Sales':'Monthly Sales',salesColumns,sales(db,daily?'day':'salesMonth',daily?day:month,includeReversed));
       return library.writeFile(workbook,(daily?'Daily_Sales_':'Monthly_Sales_')+(daily?day:month)+'.xlsx');
     }
     add('Stock Balance',['Scheme','Item','Available kg'],Object.entries(stockBalances(db)).flatMap(([scheme,stock])=>Object.entries(stock).map(([item,g])=>[scheme,item,g/1000])));
-    add('All Sales',salesColumns,sales(db,'day',''));
-    add('Daily Sales',salesColumns,sales(db,'day',day));
-    add('Monthly Sales',salesColumns,sales(db,'salesMonth',month));
+    add('All Sales',salesColumns,sales(db,'day','',includeReversed));
+    add('Daily Sales',salesColumns,sales(db,'day',day,includeReversed));
+    add('Monthly Sales',salesColumns,sales(db,'salesMonth',month,includeReversed));
     add('Monthly Totals',summaryColumns,summary(db,month));
     add('Cardholders',['Cardholder ID','Name','RC Number','Mobile','Registered Members','Names on File',
       'Names Missing','Extra Names','Names','KYC'],db.holders.map(row=>{

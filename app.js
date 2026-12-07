@@ -87,7 +87,8 @@ function sheet(headers, rows, options = {}) {
   const head = headers.map((label) => '<th scope="col">' + esc(label) + '</th>').join('');
   const body = rows.map((row) => '<tr>' + row.map((cell, index) =>
     '<td>' + (options.html?.includes(index) ? cell : esc(cell)) + '</td>').join('') + '</tr>').join('');
-  return '<div class="sheet" tabindex="0"><table><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div>';
+  const label = options.label ? ' role="region" aria-label="' + esc(options.label) + '"' : '';
+  return '<div class="sheet" tabindex="0"' + label + '><table><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div>';
 }
 
 function pill(text, warning = false) {
@@ -185,7 +186,7 @@ function holders(version) {
     admin() ? '<div class="actions">' + (window.stockroomDemo.shop ?
       '<button id="import-register">Import current register</button>' : '') +
       '<button class="primary" id="new-holder">Add cardholder</button></div>' : '') +
-    '<section class="panel"><div class="controls"><label>Search cardholders<input id="holder-filter" type="search" ' +
+    '<section class="panel"><div class="controls holder-controls"><label>Search cardholders<input id="holder-filter" type="search" ' +
     'placeholder="Name, RC number, mobile or cardholder ID"></label>' +
     '<label>Family names<select id="name-filter"><option value="">All households</option>' +
     '<option value="missing">Missing names</option><option value="extra">Extra names listed</option>' +
@@ -204,7 +205,7 @@ function holders(version) {
       visible.map((row) => [row.id,row.name,row.rc,schemeName(row.scheme),row.familyCoverage.registered,
         familyStatus(row.familyCoverage),row.mobile || '—',
         pill(row.kyc ? 'Done' : 'Pending', !row.kyc),
-        '<button data-open="' + esc(row.id) + '">Open</button>']), {html:[7,8]});
+        '<button data-open="' + esc(row.id) + '">Open</button>']), {html:[7,8],label:'Cardholders table'});
   };
   bind('#holder-filter', 'input', () => {
     clearTimeout(delay);
@@ -578,21 +579,27 @@ async function showMonthReset(month,version) {
 }
 
 async function updateReports(version) {
+  if (state.view !== version) return;
+  const wrapper = $('#report-tables');
+  const request = Symbol();
+  wrapper.latestRequest = request;
   const filters = {month:state.month, day:state.day};
   const result = await api('reports?' + query(filters));
-  if (state.view !== version || filters.month !== state.month || filters.day !== state.day) return;
-  const wrapper = $('#report-tables');
+  if (state.view !== version || wrapper.latestRequest !== request ||
+      filters.month !== state.month || filters.day !== state.day) return;
+  const downloadFilters = {...filters,includeReversed:state.showReversed};
   const signature = JSON.stringify([result,state.showReversed]);
   if (wrapper.reportSignature === signature) return;
   wrapper.reportSignature = signature;
   const columns = [...result.columns, ...(admin() ? ['Action'] : [])];
   const cells = (rows) => rows.filter(row=>state.showReversed || row[12]==='No')
     .map(row=>[...row,...(admin()?[undoSaleAction(row)]:[])]);
-  const options = {html:admin() ? [result.columns.length] : []};
+  const options = {html:admin() ? [result.columns.length] : [],empty:state.showReversed ?
+    'No sales records for this selection.' : 'No active sales for this selection.'};
   const markup = '<section class="panel"><div class="section-head"><h2>Daily sales</h2><span class="muted">' +
-    esc(state.day) + '</span>' + salesDownload('daily',filters) + '</div>' + sheet(columns,cells(result.daily),options) + '</section>' +
+    esc(state.day) + '</span>' + salesDownload('daily',downloadFilters) + '</div>' + sheet(columns,cells(result.daily),options) + '</section>' +
     '<section class="panel"><div class="section-head"><h2>Monthly sales</h2><span class="muted">' + esc(state.month) +
-    '</span>' + salesDownload('monthly',filters) + (admin()?
+    '</span>' + salesDownload('monthly',downloadFilters) + (admin()?
       '<button data-reset-month="'+esc(filters.month)+'">Reset this month</button>':'') + '</div>' + sheet(columns,cells(result.monthly),options) + '</section>' +
     '<section class="panel"><h2>Allotment totals for ' + esc(state.month) + '</h2>' +
     sheet(['Month','Item','Allotted kg','Issued kg','Pending kg'], result.summary) + '</section>';
@@ -601,7 +608,7 @@ async function updateReports(version) {
 
 async function exportFile(kind) {
   try {
-    await window.stockroomDemo.exportFile(kind, {day:state.day, month:state.month});
+    await window.stockroomDemo.exportFile(kind, {day:state.day,month:state.month,includeReversed:state.showReversed});
   } catch (error) {
     toast(error.message, true);
   }
@@ -613,7 +620,7 @@ function reports(version) {
     '<div class="panel controls"><label>Sales day (IST)<input type="date" id="report-day" value="' + esc(state.day) +
     '"></label><label>Sales month (IST)<input type="month" id="report-month" value="' + esc(state.month) +
     '"></label><label class="inline"><input type="checkbox" id="report-audit"'+
-    (state.showReversed?' checked':'')+'> Show reversed entries</label></div><div id="report-tables" class="report-tables"></div>';
+    (state.showReversed?' checked':'')+'> Include reversed sales in lists and Excel</label></div><div id="report-tables" class="report-tables"></div>';
   bind('#export', 'click', () => exportFile('workbook'));
   const change = (key) => (event) => {
     if (event.target.value) {
