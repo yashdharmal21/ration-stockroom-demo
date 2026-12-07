@@ -118,7 +118,7 @@ async function authorize(request,db,shared,route) {
   return {staff,hash};
 }
 
-function workbook(shared,day,month,kind) {
+function workbook(shared,day,month,kind,includeReversed) {
   const book=XLSX.utils.book_new();
   const add=(name,labels,rows)=>{
     const sheet=XLSX.utils.aoa_to_sheet([labels,...rows]);
@@ -131,12 +131,12 @@ function workbook(shared,day,month,kind) {
       .map(item=>[month,'RECEIPT-'+month+'-01',item,null,scheme])));
   } else if (kind==='daily' || kind==='monthly') {
     const daily=kind==='daily';
-    add(daily?'Daily Sales':'Monthly Sales',salesColumns,sales(shared,daily?'day':'salesMonth',daily?day:month));
+    add(daily?'Daily Sales':'Monthly Sales',salesColumns,sales(shared,daily?'day':'salesMonth',daily?day:month,includeReversed));
   } else {
     add('Stock Balance',['Scheme','Item','Available kg'],Object.entries(stockBalances(shared)).flatMap(([scheme,stock])=>Object.entries(stock).map(([item,g])=>[scheme,item,g/1000])));
-    add('All Sales',salesColumns,sales(shared,'day',''));
-    add('Daily Sales',salesColumns,sales(shared,'day',day));
-    add('Monthly Sales',salesColumns,sales(shared,'salesMonth',month));
+    add('All Sales',salesColumns,sales(shared,'day','',includeReversed));
+    add('Daily Sales',salesColumns,sales(shared,'day',day,includeReversed));
+    add('Monthly Sales',salesColumns,sales(shared,'salesMonth',month,includeReversed));
     add('Monthly Totals',summaryColumns,summary(shared,month));
     add('Cardholders',['Cardholder ID','Name','RC Number','Mobile','Registered Members','Names on File',
       'Names Missing','Extra Names','Names','KYC','Scheme'],shared.holders.map(h=>{
@@ -242,7 +242,7 @@ async function api(request,env,url) {
     if (route==='reports') return json({columns:salesColumns,daily:sales(shared,'day',day),monthly:sales(shared,'salesMonth',month),summary:summary(shared,month)});
     if (route==='ledger') return json({columns:ledgerColumns,rows:ledgerRows(shared),stockByScheme:stockBalances(shared)});
     if (route==='staff') return json({rows:shared.staff.map(staffInfo)});
-    if (route==='workbook') return workbook(shared,day,month,url.searchParams.get('kind'));
+    if (route==='workbook') return workbook(shared,day,month,url.searchParams.get('kind'),url.searchParams.get('includeReversed')==='1');
   }
   if (request.method==='POST') {
     if (route==='logout') {
