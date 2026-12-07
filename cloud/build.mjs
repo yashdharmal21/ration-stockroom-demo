@@ -19,7 +19,7 @@ const helpers = [
   take("  const salesColumns =", "  function demoHolder"),
   take("  function findHolder", "  async function parseRegister"),
   take("  async function parseRegister", "  function requireStaff"),
-].join('\n').replace("window.XLSX","XLSX")
+].join('\n').replaceAll("window.XLSX","XLSX")
   .replace("if (!password || (!shop && (password.length < 12 || password.length > 256)))", "if (!password)")
   .replace("allotments:{}};","token:crypto.randomUUID(),allotments:{}};");
 const exports = 'items, salesColumns, ledgerColumns, receiptColumns, summaryColumns, fail, stamp, monthValue, findHolder, balances, profile, issue, reverse, saveHolder, adjust, saveStaff, sales, summary, ledgerRows, parseRegister, applyRegister, parseReceipts, applyReceipts';
