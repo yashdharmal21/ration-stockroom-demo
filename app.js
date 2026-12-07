@@ -227,6 +227,7 @@ function holders(version) {
 
 function importRegister() {
   showModal('Import current register', '<p>Choose the allocation month. The app reads only that month’s commodity columns.</p>' +
+    '<p><a class="allotment-link" href="https://epos.mahafood.gov.in/KeyRegCards_Interface" target="_blank" rel="noopener noreferrer">Download allotment sheet on MahaFood <span aria-hidden="true">↗</span><span class="sr-only"> (opens in a new tab)</span></a></p>' +
     '<form id="register-import"><label>Register workbook<input type="file" name="file" accept=".xlsx" required></label>' +
     '<label>Allotment month<input type="month" name="month" required value="' + esc(state.month) + '"></label>' +
     '<label>Import method<select name="mode"><option value="workbook">Use workbook allotments</option>' +

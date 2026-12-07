@@ -47,6 +47,22 @@ await writeFile(new URL('index.html',assets),page);
 const app = await readFile(new URL('app.js',root),'utf8');
 const tail = app.indexOf('const shop = window.stockroomDemo.shop;');
 await writeFile(new URL('app.js',assets),app.slice(0,tail) + 'session().catch(() => showLogin());\n');
-const css = '\n.online-login {grid-template-columns:1fr;background:radial-gradient(ellipse at top,#e3eee6,var(--paper) 62%)}\n.online-login .login-main {align-items:center}\n.online-login .login-form {background:white;border:1px solid var(--line);border-radius:14px;padding:clamp(1rem,5vw,2rem);box-shadow:0 12px 40px #143e3514}\n';
+const css = `
+.online-login {
+  grid-template-columns:1fr;
+  background:
+    radial-gradient(ellipse at 10% 0%,#d9e9df,transparent 60%),
+    radial-gradient(ellipse at 95% 100%,#efe2c9,transparent 62%),
+    #f5f6f0;
+}
+.online-login .login-main {padding:clamp(1rem,4vw,2rem)}
+.online-login .login-form {
+  background:#fff;
+  border:1px solid var(--line);
+  border-radius:16px;
+  padding:clamp(1.25rem,5vw,2rem);
+  box-shadow:0 16px 45px #143e351a;
+}
+`;
 const appCss = await readFile(new URL('app.css',assets),'utf8');
 await writeFile(new URL('app.css',assets),appCss + css);
