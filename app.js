@@ -6,6 +6,7 @@ const content = $('#content');
 const modal = $('#modal');
 const number = new Intl.NumberFormat('en-IN', {maximumFractionDigits: 3});
 const kg = (grams) => number.format(grams / 1000);
+const familySize = (card) => card.units ?? card.family.split('\n').filter(Boolean).length;
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (character) =>
   ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[character]));
 const admin = () => state.staff?.role === 'admin';
@@ -45,7 +46,7 @@ async function session() {
   state.staff = result.staff;
   state.today = result.today;
   state.day = result.today;
-  state.month = result.today.slice(0, 7);
+  state.month = result.month || result.today.slice(0, 7);
   state.items = result.items;
   $('#staff-name').textContent = state.staff.name;
   $('#staff-role').textContent = state.staff.role;
@@ -151,7 +152,9 @@ async function overview(version) {
 
 function holders(version) {
   content.innerHTML = heading('Cardholders', 'Look up household records, print QR codes and review allotments.',
-    admin() ? '<button class="primary" id="new-holder">Add cardholder</button>' : '') +
+    admin() ? '<div class="actions">' + (window.stockroomDemo.shop ?
+      '<button id="import-register">Import current register</button>' : '') +
+      '<button class="primary" id="new-holder">Add cardholder</button></div>' : '') +
     '<section class="panel"><label>Search cardholders<input id="holder-filter" type="search" placeholder="Name, RC number, mobile or cardholder ID"></label>' +
     '<div id="holder-sheet"></div></section>';
   let sequence = 0;
@@ -162,7 +165,7 @@ function holders(version) {
     const {rows} = await api('holders?' + query({q: filter}));
     if (state.view !== version || index !== sequence) return;
     $('#holder-sheet').innerHTML = sheet(['Cardholder ID','Name','RC number','Family size','Mobile','KYC','Record'],
-      rows.map((row) => [row.id,row.name,row.rc,row.family.split('\n').filter(Boolean).length,row.mobile || '—',
+      rows.map((row) => [row.id,row.name,row.rc,familySize(row),row.mobile || '—',
         pill(row.kyc ? 'Done' : 'Pending', !row.kyc),
         '<button data-open="' + esc(row.id) + '">Open</button>']), {html:[5,6]});
   };
@@ -180,7 +183,32 @@ function holders(version) {
     }
   });
   bind('#new-holder', 'click', () => editHolder(null));
+  bind('#import-register', 'click', importRegister);
   return load();
+}
+
+function importRegister() {
+  showModal('Import current register', '<p>Choose the allocation month. The app reads only that month’s commodity columns.</p>' +
+    '<form id="register-import"><label>Register workbook<input type="file" name="file" accept=".xlsx" required></label>' +
+    '<label>Allotment month<input type="month" name="month" required value="' + esc(state.month) + '"></label>' +
+    '<p class="form-error" role="alert"></p><button class="primary">Preview</button></form>');
+  const form = $('#register-import');
+  form.addEventListener('submit', formAction(form, async (data) => {
+    const endpoint = 'holders/monthly?' + query({month:data.get('month')});
+    const file = data.get('file');
+    const result = await api(endpoint + '&preview=1',file);
+    showModal('Review register', '<p>' + esc(result.count) + ' cards · ' + esc(result.added) + ' new · ' +
+      esc(result.month) + '</p><p>Items: ' + esc(result.items.join(', ') || 'None') + '</p>' +
+      '<form id="register-apply"><p class="form-error" role="alert"></p><button class="primary">Apply import</button></form>');
+    const apply = $('#register-apply');
+    apply.addEventListener('submit', formAction(apply, async () => {
+      await api(endpoint,file);
+      state.month = result.month;
+      modal.close();
+      toast('Shop register updated.');
+      await navigate('holders');
+    }));
+  }));
 }
 
 function editHolder(card) {
@@ -241,7 +269,7 @@ async function issuePage(version) {
   state.key = card.id;
   $('#lookup input[name=key]').value = card.id;
   $('#issue-detail').innerHTML = '<section class="panel"><div class="section-head"><div><h2>' + esc(card.name) +
-    '</h2><p>' + esc(card.id) + ' · ' + esc(card.rc) + ' · ' + card.family.split('\n').filter(Boolean).length +
+    '</h2><p>' + esc(card.id) + ' · ' + esc(card.rc) + ' · ' + familySize(card) +
     ' family members' + (card.mobile ? ' · ' + esc(card.mobile) : '') +
     '</p></div><div class="actions">' + pill(card.kyc ? 'KYC done' : 'KYC pending', !card.kyc) +
     '<button id="show-qr">Show QR</button>' + (admin() ? '<button id="modify-holder">Edit details and allotment</button>' : '') +
@@ -536,4 +564,26 @@ setInterval(() => {
     updateReports(state.view).catch(() => {});
   }
 }, 5000);
-session().catch(() => showLogin());
+const shop = window.stockroomDemo.shop;
+const setup = $('#shop-setup');
+$('#demo-options').hidden = shop;
+$('#open-shop').hidden = shop;
+if (shop) {
+  $('#workspace-label').textContent = 'Shop register · This device';
+  $('#login-notice').textContent = 'Sign in with your shop staff credentials.';
+}
+if (shop && !window.stockroomDemo.hasShop()) {
+  showLogin();
+  loginForm.hidden = true;
+  setup.hidden = false;
+  setup.addEventListener('submit', formAction(setup, async (data) => {
+    const count = await window.stockroomDemo.install(data.get('register'));
+    setup.reset();
+    setup.hidden = true;
+    loginForm.hidden = false;
+    toast(count + ' ration cards loaded.');
+    loginForm.elements.id.focus();
+  }));
+} else {
+  session().catch(() => showLogin());
+}

@@ -6,11 +6,12 @@
   <meta name="theme-color" content="#143e35">
   <title>Ration Stockroom</title>
   <link rel="stylesheet" href="./app.css?v=register">
-  <script async src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
-  <script defer src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
-  <script defer src="./demo.js?v=register"></script>
-  <script defer src="./app.js"></script>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; media-src 'self' blob:">
+  <script defer src="./qr-scanner.js"></script>
+  <script defer src="./xlsx.js"></script>
+  <script defer src="./qrcode.js"></script>
+  <script defer src="./demo.js?v=shop-1"></script>
+  <script defer src="./app.js?v=shop-1"></script>
 </head>
 <body>
   <main id="login" class="login" hidden>
@@ -24,14 +25,22 @@
       <form id="login-form" class="login-form">
         <h2>Staff sign-in</h2>
         <label>Staff ID<input name="id" autocomplete="username" placeholder="Enter your staff ID" required></label>
-        <label>Password<input name="password" type="password" autocomplete="current-password" placeholder="Enter the demo password" required></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required></label>
         <button class="primary">Sign in</button>
-        <div class="demo-options">
+        <div class="demo-options" id="demo-options">
           <button type="button" data-demo-login="operator1">Use demo operator</button>
           <button type="button" data-demo-login="admin">Use demo admin</button>
         </div>
-        <p class="notice">Interactive demo with fictional records. Changes are saved in this browser. Use sample data only.</p>
+        <p class="notice" id="login-notice">Interactive demo with fictional records.</p>
+        <a id="open-shop" class="button" href="./?shop=1">Open shop register</a>
         <p id="login-error" class="form-error" role="alert"></p>
+      </form>
+      <form id="shop-setup" class="login-form" hidden>
+        <h2>Load your shop register</h2>
+        <p>Choose your shop setup file. This browser keeps the register and sales on this device.</p>
+        <label>Shop setup file<input name="register" type="file" accept=".json,application/json" required></label>
+        <button class="primary">Load register</button>
+        <p class="form-error" role="alert"></p>
       </form>
     </section>
   </main>
@@ -53,7 +62,7 @@
       </div>
     </aside>
     <main class="main">
-      <header class="bar"><span class="workspace-status">Demo workspace · Fictional records</span><time id="today"></time></header>
+      <header class="bar"><span id="workspace-label" class="workspace-status">Demo workspace · Fictional records</span><time id="today"></time></header>
       <div id="content" class="content"></div>
     </main>
   </div>
