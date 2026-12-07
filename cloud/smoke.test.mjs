@@ -132,7 +132,52 @@ test('Excel import, issuing stock and reporting in the hosted Worker',async()=>{
   const exported=await call('workbook?month='+month,admin);
   assert.equal(exported.status,200);
   assert.ok(XLSX.read(await exported.arrayBuffer()).SheetNames.includes('All Sales'));
-  await ok(await call('sales/reverse',admin,{id:sale.request_id,reason:'Verification'}));
+  const reason='Verification';
+  const undo={id:sale.request_id,item:'Rice',reason};
+  assert.equal((await call('sales/reverse',operator,undo)).status,403);
+  assert.equal((await ok(await call('sales/reverse',admin,undo))).lines,1);
+  assert.equal((await ok(await call('sales/reverse',admin,undo))).lines,0);
+  const lookupAfterUndo=(await ok(await call(lookup,admin))).holder;
+  assert.equal(lookupAfterUndo.issued.Rice,0);
+  assert.equal((await ok(await call('dashboard',operator))).stockByScheme.PHH.Rice,20000);
+  const afterUndo=(await ok(await call('reports?month='+month,admin))).monthly;
+  assert.equal(afterUndo.find(row=>row[6]==='Rice')[12],'Yes');
+  assert.equal(afterUndo.find(row=>row[6]==='Jowar')[12],'No');
+
+  const previewPath='sales/reset?month='+month;
+  assert.equal((await call(previewPath,operator)).status,403);
+  const preview=await ok(await call(previewPath,admin));
+  assert.equal(preview.lines,1);
+  assert.deepEqual(preview.stock,[]);
+  const second={request_id:'SYNTHETIC-VISIT-2',holder:'RC-TEST',month,
+    lines:{Rice:{status:'sell',kg:'2'},Jowar:{status:'sell',kg:'1'}}};
+  await ok(await call('sales',operator,second));
+  const reset={month,confirm:month,reason,proof:preview.proof};
+  assert.equal((await call('sales/reset',operator,reset)).status,403);
+  assert.equal((await call('sales/reset',admin,reset)).status,409);
+  const latest=await ok(await call(previewPath,admin));
+  assert.equal(latest.visits,2);
+  assert.equal(latest.lines,3);
+  assert.deepEqual(latest.stock,[
+    {scheme:'PHH',item:'Rice',grams:2000},
+    {scheme:'PHH',item:'Jowar',grams:1000},
+  ]);
+  reset.proof=latest.proof;
+  assert.equal((await call('sales/reset',admin,{...reset,confirm:'wrong'})).status,400);
+  assert.equal((await ok(await call('sales/reset',admin,reset))).visits,2);
+  assert.equal((await call('sales/reset',admin,reset)).status,409);
+  const restored=(await ok(await call('dashboard',operator))).stockByScheme;
+  assert.equal(restored.PHH.Rice,20000);
+  assert.equal(restored.PHH.Jowar,10000);
+  assert.equal(restored.AAY.Rice,50000);
+  const corrected=(await ok(await call('reports?month='+month,admin))).monthly;
+  assert.ok(corrected.every(row=>row[12]==='Yes' && row[13]==='admin' && row[14]===reason));
+  assert.equal((await ok(await call('holder?key=RC-TEST',admin))).holder.issued.Rice,0);
+  const wholeVisit={request_id:'SYNTHETIC-WHOLE-VISIT',holder:'RC-TEST',month,
+    lines:{Rice:{status:'sell',kg:'1'},Jowar:{status:'sell',kg:'0.500'}}};
+  await ok(await call('sales',operator,wholeVisit));
+  assert.equal((await ok(await call('sales/reverse',admin,{id:wholeVisit.request_id,reason}))).lines,2);
+  assert.equal((await ok(await call('sales/reverse',admin,{id:wholeVisit.request_id,reason}))).lines,0);
   assert.equal((await ok(await call('dashboard',operator))).stockByScheme.PHH.Rice,20000);
   const monthly=excelFile([['RC Id','Scheme','Units','Sugar'],['999999999999','AAY',3,0]]);
   await ok(await call('holders/monthly?mode=rates',admin,monthly));
