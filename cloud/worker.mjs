@@ -1,8 +1,8 @@
 import XLSX from './xlsx.mjs';
 import {
-  items, salesColumns, ledgerColumns, receiptColumns, summaryColumns, familyCoverage, fail, stamp, monthValue,
-  findHolder, balances, profile, issue, reverse, saveHolder, adjust, saveStaff, sales, summary,
-  ledgerRows, parseRegister, applyRegister, parseReceipts, applyReceipts,
+  items, salesColumns, ledgerColumns, receiptColumns, summaryColumns, stockSchemes, schemeRates, familyCoverage, fail, stamp, monthValue,
+  findHolder, balances, stockBalances, profile, issue, reverse, saveHolder, adjust, saveStaff, sales, summary,
+  ledgerRows, parseRegister, applyRegister, parseReceipts, applyReceipts, receiveStock, allocateStock,
 } from './core.mjs';
 
 const headers = {
@@ -13,8 +13,9 @@ const headers = {
   'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; media-src 'self' blob:",
 };
 const importDigest = '445c1c0eb742c5be5622b36e57628662ae90e7a801b87587c10062fc80986417';
+const schemeImportDigest = '20da33aa3d73ff40e084a5a60a92c8269d5530b7603cf20f89f1f79dbc537d02';
 const staffInfo = ({password,...staff}) => staff;
-const admins = new Set(['staff','holders/save','sales/reverse','stock/adjust','stock/import','holders/monthly','workbook']);
+const admins = new Set(['staff','holders/save','sales/reverse','stock/adjust','stock/import','holders/monthly','stock/receipt','stock/allocate','workbook']);
 const epoch = () => Math.floor(Date.now()/1000);
 const hex = input => Array.from(new Uint8Array(input),byte=>byte.toString(16).padStart(2,'0')).join('');
 const bytes = value => Uint8Array.from(value.match(/../g),part=>parseInt(part,16));
@@ -126,21 +127,22 @@ function workbook(shared,day,month,kind) {
     XLSX.utils.book_append_sheet(book,sheet,name);
   };
   if (kind==='template') {
-    add('Monthly Stock',receiptColumns,items.map(item=>[month,'RECEIPT-'+month+'-01',item,null]));
+    add('Monthly Stock',receiptColumns,stockSchemes.slice(0,2).flatMap(scheme=>Object.keys(schemeRates[scheme])
+      .map(item=>[month,'RECEIPT-'+month+'-01',item,null,scheme])));
   } else if (kind==='daily' || kind==='monthly') {
     const daily=kind==='daily';
     add(daily?'Daily Sales':'Monthly Sales',salesColumns,sales(shared,daily?'day':'salesMonth',daily?day:month));
   } else {
-    add('Stock Balance',['Item','Available kg'],Object.entries(balances(shared)).map(([item,g])=>[item,g/1000]));
+    add('Stock Balance',['Scheme','Item','Available kg'],Object.entries(stockBalances(shared)).flatMap(([scheme,stock])=>Object.entries(stock).map(([item,g])=>[scheme,item,g/1000])));
     add('All Sales',salesColumns,sales(shared,'day',''));
     add('Daily Sales',salesColumns,sales(shared,'day',day));
     add('Monthly Sales',salesColumns,sales(shared,'salesMonth',month));
     add('Monthly Totals',summaryColumns,summary(shared,month));
     add('Cardholders',['Cardholder ID','Name','RC Number','Mobile','Registered Members','Names on File',
-      'Names Missing','Extra Names','Names','KYC'],shared.holders.map(h=>{
+      'Names Missing','Extra Names','Names','KYC','Scheme'],shared.holders.map(h=>{
       const coverage=familyCoverage(h);
       return [h.id,h.name,h.rc,h.mobile,coverage.registered,coverage.names.length,coverage.missing,
-        coverage.extra,coverage.names.join('\n'),h.kyc?'Done':'Pending'];
+        coverage.extra,coverage.names.join('\n'),h.kyc?'Done':'Pending',profile(shared,h,month).scheme];
     }));
     add('Allotments',['Month','Cardholder ID','Name','Item','Allotted kg','Issued kg','Pending kg'],shared.holders.flatMap(h=>
       Object.keys(h.allotments).flatMap(m=>{
@@ -176,11 +178,45 @@ async function importRegister(request,db,url) {
   return json({households:register.holders.length},201);
 }
 
+async function importSchemes(request,db,url) {
+  if (request.headers.get('Origin')!==url.origin || request.headers.get('X-Stockroom')!=='1') fail('Not found.',404);
+  const incoming=await data(request,100_000);
+  if (typeof incoming.key!=='string' || incoming.key.length>100 ||
+      !equalHash(await digest(incoming.key),schemeImportDigest)) fail('Invalid migration file.',403);
+  if (!Array.isArray(incoming.mapping) || !Array.isArray(incoming.receipts)) fail('Invalid migration file.');
+  const month=monthValue(incoming.month);
+  const mapping=new Map(incoming.mapping.map(([rc,scheme])=>{
+    if (!/^[0-9]{12}$/.test(rc) || !['PHH','AAY','Other'].includes(scheme)) fail('Invalid scheme row.');
+    return [rc,{scheme,amounts:{},units:null}];
+  }));
+  const result=await change(db,current=>{
+    if (current.schemeMigrationApplied) fail('Not found.',404);
+    const matches=current.holders.filter(holder=>mapping.has(holder.rc)).length;
+    const prior=current.imports.filter(row=>row.month===month && !row.scheme);
+    const intended={};
+    for (const receipt of incoming.receipts) {
+      if (receipt.month!==month) fail('The receipt month does not match the scheme migration.');
+      for (const [item,kg] of Object.entries(receipt.amounts)) intended[item]=(intended[item] || 0)+Number(kg)*1000;
+    }
+    const existing={};
+    for (const row of prior) for (const [item,grams] of Object.entries(row.amounts)) existing[item]=(existing[item] || 0)+grams;
+    if (Object.entries(intended).length && Object.entries(intended).every(([item,grams])=>existing[item]===grams)) {
+      fail('Matching December quantities are already in Unassigned stock. Review older stock before recording these receipts.',409);
+    }
+    const classified=applyRegister(current,{rows:mapping,items:[]},month,false,'classify');
+    const stockRows=incoming.receipts.flatMap(receipt=>receiveStock(current,receipt,{id:'admin'}));
+    current.schemeMigrationApplied=true;
+    return {matches,schemes:classified.schemes,receipts:stockRows.filter(row=>row[4]==='Imported').length};
+  });
+  return json(result,201);
+}
+
 async function api(request,env,url) {
   const route=url.pathname.slice(5);
   const db=env.DB.withSession('first-primary');
   if (route==='health' && request.method==='GET') return json({ok:true});
   if (route==='initialize' && request.method==='POST') return importRegister(request,db,url);
+  if (route==='initialize-schemes' && request.method==='POST') return importSchemes(request,db,url);
   if (request.method==='POST' && (request.headers.get('X-Stockroom')!=='1' ||
       (request.headers.has('Origin') && request.headers.get('Origin')!==url.origin))) fail('Open the stockroom website to perform this action.',403);
   const {value:shared}=await state(db);
@@ -192,15 +228,18 @@ async function api(request,env,url) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) fail('Choose a valid sales date.');
   if (request.method==='GET') {
     if (route==='session') return json({staff:staffInfo(staff),today,items,month});
-    if (route==='dashboard') return json({stock:balances(shared),count:shared.holders.length,recent:sales(shared,'day',today).slice(0,10)});
-    if (route==='holder') return json({holder:profile(shared,findHolder(shared,url.searchParams.get('key')),month),stock:balances(shared)});
+    if (route==='dashboard') return json({stock:balances(shared),stockByScheme:stockBalances(shared),count:shared.holders.length,recent:sales(shared,'day',today).slice(0,10)});
+    if (route==='holder') {
+      const holder=profile(shared,findHolder(shared,url.searchParams.get('key')),month);
+      return json({holder,stock:balances(shared,holder.scheme)});
+    }
     if (route==='holders') {
       const term=(url.searchParams.get('q') || '').trim().toLowerCase();
       const rows=shared.holders.filter(h=>[h.id,h.rc,h.name,h.mobile,h.family].some(v=>String(v).toLowerCase().includes(term)));
       return json({rows:rows.sort((a,b)=>a.name.localeCompare(b.name)).map(({token,allotments,...holder})=>({...holder,familyCoverage:familyCoverage(holder)}))});
     }
     if (route==='reports') return json({columns:salesColumns,daily:sales(shared,'day',day),monthly:sales(shared,'salesMonth',month),summary:summary(shared,month)});
-    if (route==='ledger') return json({columns:ledgerColumns,rows:ledgerRows(shared)});
+    if (route==='ledger') return json({columns:ledgerColumns,rows:ledgerRows(shared),stockByScheme:stockBalances(shared)});
     if (route==='staff') return json({rows:shared.staff.map(staffInfo)});
     if (route==='workbook') return workbook(shared,day,month,url.searchParams.get('kind'));
   }
@@ -215,10 +254,10 @@ async function api(request,env,url) {
       const raw=await body(request);
       const file={name:'register.xlsx',size:raw.size,arrayBuffer:()=>raw.arrayBuffer()};
       const input=route==='stock/import'?await parseReceipts(file):await parseRegister(file,month);
-      const apply=(current,operator)=>route==='stock/import'?{rows:applyReceipts(current,input,operator,preview)}:applyRegister(current,input,month,preview);
+      const apply=(current,operator)=>route==='stock/import'?{rows:applyReceipts(current,input,operator,preview)}:applyRegister(current,input,month,preview,url.searchParams.get('mode') || 'workbook');
       return json(preview?apply(shared,staff):await update(apply));
     }
-    const actions={'sales':issue,'sales/reverse':reverse,'holders/save':saveHolder,'stock/adjust':adjust,'staff':saveStaff};
+    const actions={'sales':issue,'sales/reverse':reverse,'holders/save':saveHolder,'stock/adjust':adjust,'stock/receipt':receiveStock,'stock/allocate':allocateStock,'staff':saveStaff};
     if (Object.hasOwn(actions,route)) {
       let info=await data(request);
       if (route==='staff' && info.password) {
@@ -227,7 +266,7 @@ async function api(request,env,url) {
         info={...info,password:salt+':'+await passwordHash(info.password,salt)};
       }
       const id=await update((current,operator)=>actions[route](current,info,operator));
-      return json({ok:true,id});
+      return json(route==='stock/receipt'?{ok:true,rows:id}:{ok:true,id});
     }
   }
   fail('Page or action could not be found.',404);
@@ -242,6 +281,10 @@ export default {
       if (url.pathname.startsWith('/initialize') &&
           await env.DB.withSession('first-primary').prepare('SELECT id FROM register_state WHERE id=1').first()) {
         return json({error:'Not found.'},404);
+      }
+      if (url.pathname==='/scheme-setup' || url.pathname==='/scheme-setup.html') {
+        const db=env.DB.withSession('first-primary');
+        if ((await state(db)).value.schemeMigrationApplied) return json({error:'Not found.'},404);
       }
       const asset=await env.ASSETS.fetch(request);
       const combined=new Headers(asset.headers);
