@@ -1,0 +1,221 @@
+import XLSX from './xlsx.mjs';
+import {
+  items, salesColumns, ledgerColumns, receiptColumns, summaryColumns, fail, stamp, monthValue,
+  findHolder, balances, profile, issue, reverse, saveHolder, adjust, saveStaff, sales, summary,
+  ledgerRows, parseRegister, applyRegister, parseReceipts, applyReceipts,
+} from './core.mjs';
+
+const headers = {
+  'Cache-Control':'no-store',
+  'X-Content-Type-Options':'nosniff',
+  'Referrer-Policy':'no-referrer',
+  'Permissions-Policy':'camera=(self),microphone=(),geolocation=()',
+  'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; media-src 'self' blob:",
+};
+const staffInfo = ({password,...staff}) => staff;
+const admins = new Set(['staff','holders/save','sales/reverse','stock/adjust','stock/import','holders/monthly','workbook']);
+const epoch = () => Math.floor(Date.now()/1000);
+const hex = input => Array.from(new Uint8Array(input),byte=>byte.toString(16).padStart(2,'0')).join('');
+const bytes = value => Uint8Array.from(value.match(/../g),part=>parseInt(part,16));
+const encoder = new TextEncoder();
+const digest = async value => hex(await crypto.subtle.digest('SHA-256',encoder.encode(value)));
+const cookie = (token,ttl) => '__Host-stockroom=' + token + '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=' + ttl;
+const makeResponse = (body,status=200,extra={}) => new Response(body,{status,headers:{...headers,...extra}});
+const json = (value,status=200,extra={}) => makeResponse(JSON.stringify(value),status,{'Content-Type':'application/json; charset=utf-8',...extra});
+
+async function passwordHash(password,salt) {
+  const key=await crypto.subtle.importKey('raw',encoder.encode(password),'PBKDF2',false,['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:bytes(salt),iterations:100000},key,256));
+}
+
+function equalHash(a,b) {
+  const right=bytes(b);
+  return bytes(a).reduce((difference,byte,index)=>difference | (byte ^ right[index]),0)===0;
+}
+
+async function state(db) {
+  const row=await db.prepare('SELECT revision,payload FROM register_state WHERE id=1').first();
+  if (!row) fail('The shared register is being set up.',503);
+  const stream=new Blob([new Uint8Array(row.payload)]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return {revision:row.revision,value:await new Response(stream).json()};
+}
+
+async function change(db,update) {
+  for (let attempt=0;attempt<6;attempt++) {
+    const {revision,value}=await state(db);
+    const result=await update(value);
+    const stream=new Blob([JSON.stringify(value)]).stream().pipeThrough(new CompressionStream('gzip'));
+    const payload=await new Response(stream).arrayBuffer();
+    if (payload.byteLength > 1_800_000) fail('The shared register needs additional storage.',507);
+    const op=await db.prepare('UPDATE register_state SET payload=?,revision=revision+1 WHERE id=1 AND revision=?')
+      .bind(payload,revision).run();
+    if (op.meta.changes===1) return result;
+  }
+  fail('The register changed while saving. Please retry.',409);
+}
+
+async function body(request,limit=2_000_000) {
+  if (!request.body || Number(request.headers.get('Content-Length'))>limit) fail('Request body is missing or too large.',413);
+  const reader=request.body.getReader();
+  const chunks=[];
+  let size=0;
+  while (true) {
+    const {value,done}=await reader.read();
+    if (done) break;
+    size+=value.byteLength;
+    if (size>limit) {
+      await reader.cancel();
+      fail('Request body is too large.',413);
+    }
+    chunks.push(value);
+  }
+  return new Blob(chunks);
+}
+
+async function data(request,limit=80000) {
+  const blob=await body(request,limit);
+  try {
+    const value=JSON.parse(await blob.text());
+    if (value && typeof value==='object' && !Array.isArray(value)) return value;
+  } catch {}
+  fail('Expected a JSON object.');
+}
+
+async function login(request,db,shared) {
+  const input=await data(request,1024);
+  const ip=await digest(request.headers.get('CF-Connecting-IP') || 'unavailable');
+  const now=epoch();
+  const attempt=await db.prepare('INSERT INTO login_attempts (ip,count,until) VALUES (?,1,?) ON CONFLICT(ip) DO UPDATE SET count=CASE WHEN until<=? THEN 1 ELSE count+1 END,until=CASE WHEN until<=? THEN excluded.until ELSE until END RETURNING count')
+    .bind(ip,now+900,now,now).first();
+  if (attempt.count>10) fail('Too many sign-in attempts. Try again in 15 minutes.',429);
+  const id=String(input.id || '').trim().toLowerCase();
+  const password=String(input.password || '');
+  if (password.length>256) fail('Check your staff ID and password.',401);
+  const staff=shared.staff.find(account=>account.id===id && account.active);
+  const [salt,expected]=staff?.password.split(':') || ['0'.repeat(32),'0'.repeat(64)];
+  const valid=equalHash(await passwordHash(password,salt),expected);
+  if (!valid || !staff) fail('Check your staff ID and password.',401);
+  const token=hex(crypto.getRandomValues(new Uint8Array(32)));
+  const ttl=8*3600;
+  await db.batch([
+    db.prepare('DELETE FROM sessions WHERE expires<=?').bind(now),
+    db.prepare('DELETE FROM login_attempts WHERE ip=? OR until<=?').bind(ip,now),
+    db.prepare('INSERT INTO sessions VALUES (?,?,?,?)').bind(await digest(token),staff.id,await digest(staff.password),now+ttl),
+  ]);
+  return json({staff:staffInfo(staff)},200,{'Set-Cookie':cookie(token,ttl)});
+}
+
+async function authorize(request,db,shared,route) {
+  const token=(request.headers.get('Cookie') || '').match(/(?:^|;\s*)__Host-stockroom=([0-9a-f]{64})(?:;|$)/)?.[1];
+  if (!token) fail('Sign in to continue.',401);
+  const hash=await digest(token);
+  const session=await db.prepare('SELECT staff,credential_tag FROM sessions WHERE digest=? AND expires>?').bind(hash,epoch()).first();
+  const staff=session && shared.staff.find(account=>account.id===session.staff && account.active);
+  if (!staff || await digest(staff.password)!==session.credential_tag) fail('Sign in to continue.',401);
+  if (admins.has(route) && staff.role!=='admin') fail('This action requires an administrator.',403);
+  return {staff,hash};
+}
+
+function workbook(shared,day,month,kind) {
+  const book=XLSX.utils.book_new();
+  const add=(name,labels,rows)=>{
+    const sheet=XLSX.utils.aoa_to_sheet([labels,...rows]);
+    sheet['!autofilter']={ref:sheet['!ref']};
+    sheet['!cols']=labels.map(label=>({wch:Math.max(label.length+3,18)}));
+    XLSX.utils.book_append_sheet(book,sheet,name);
+  };
+  if (kind==='template') {
+    add('Monthly Stock',receiptColumns,items.map(item=>[month,'RECEIPT-'+month+'-01',item,null]));
+  } else {
+    add('Stock Balance',['Item','Available kg'],Object.entries(balances(shared)).map(([item,g])=>[item,g/1000]));
+    add('All Sales',salesColumns,sales(shared,'day',''));
+    add('Daily Sales',salesColumns,sales(shared,'day',day));
+    add('Monthly Sales',salesColumns,sales(shared,'month',month));
+    add('Monthly Totals',summaryColumns,summary(shared,month));
+    add('Cardholders',['Cardholder ID','Name','RC Number','Mobile','Family Count','Family Members','KYC'],shared.holders.map(h=>
+      [h.id,h.name,h.rc,h.mobile,h.units??h.family.split('\n').filter(Boolean).length,h.family,h.kyc?'Done':'Pending']));
+    add('Allotments',['Month','Cardholder ID','Name','Item','Allotted kg','Issued kg','Pending kg'],shared.holders.flatMap(h=>
+      Object.keys(h.allotments).flatMap(m=>{
+        const card=profile(shared,h,m);
+        return items.map(item=>[m,h.id,h.name,item,card.allotted[item]/1000,card.issued[item]/1000,(card.allotted[item]-card.issued[item])/1000]);
+      })));
+    add('Stock Ledger',ledgerColumns,ledgerRows(shared));
+  }
+  const name=kind==='template'?'Monthly_Stock_Template.xlsx':'Ration_Stockroom.xlsx';
+  return makeResponse(XLSX.write(book,{type:'array',bookType:'xlsx'}),200,{
+    'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'Content-Disposition':'attachment; filename="'+name+'"',
+  });
+}
+
+async function api(request,env,url) {
+  const route=url.pathname.slice(5);
+  const db=env.DB.withSession('first-primary');
+  if (route==='health' && request.method==='GET') return json({ok:true});
+  if (request.method==='POST' && (request.headers.get('X-Stockroom')!=='1' ||
+      (request.headers.has('Origin') && request.headers.get('Origin')!==url.origin))) fail('Open the stockroom website to perform this action.',403);
+  const {value:shared}=await state(db);
+  if (route==='login' && request.method==='POST') return login(request,db,shared);
+  const {staff,hash}=await authorize(request,db,shared,route);
+  const today=stamp().slice(0,10);
+  const month=monthValue(url.searchParams.get('month') || shared.month);
+  const day=url.searchParams.get('day') || today;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) fail('Choose a valid sales date.');
+  if (request.method==='GET') {
+    if (route==='session') return json({staff:staffInfo(staff),today,items,month});
+    if (route==='dashboard') return json({stock:balances(shared),count:shared.holders.length,recent:sales(shared,'day',today).slice(0,10)});
+    if (route==='holder') return json({holder:profile(shared,findHolder(shared,url.searchParams.get('key')),month),stock:balances(shared)});
+    if (route==='holders') {
+      const term=(url.searchParams.get('q') || '').trim().toLowerCase();
+      const rows=shared.holders.filter(h=>[h.id,h.rc,h.name,h.mobile,h.family].some(v=>String(v).toLowerCase().includes(term)));
+      return json({rows:rows.sort((a,b)=>a.name.localeCompare(b.name)).map(({token,allotments,...holder})=>holder)});
+    }
+    if (route==='reports') return json({columns:salesColumns,daily:sales(shared,'day',day),monthly:sales(shared,'month',month),summary:summary(shared,month)});
+    if (route==='ledger') return json({columns:ledgerColumns,rows:ledgerRows(shared)});
+    if (route==='staff') return json({rows:shared.staff.map(staffInfo)});
+    if (route==='workbook') return workbook(shared,day,month,url.searchParams.get('kind'));
+  }
+  if (request.method==='POST') {
+    if (route==='logout') {
+      await db.prepare('DELETE FROM sessions WHERE digest=?').bind(hash).run();
+      return json({ok:true},200,{'Set-Cookie':cookie('',0)});
+    }
+    const update=(callback)=>change(db,async current=>callback(current,(await authorize(request,db,current,route)).staff));
+    if (route==='stock/import' || route==='holders/monthly') {
+      const preview=url.searchParams.get('preview')==='1';
+      const raw=await body(request);
+      const file={name:'register.xlsx',size:raw.size,arrayBuffer:()=>raw.arrayBuffer()};
+      const input=route==='stock/import'?await parseReceipts(file):await parseRegister(file,month);
+      const apply=(current,operator)=>route==='stock/import'?{rows:applyReceipts(current,input,operator,preview)}:applyRegister(current,input,month,preview);
+      return json(preview?apply(shared,staff):await update(apply));
+    }
+    const actions={'sales':issue,'sales/reverse':reverse,'holders/save':saveHolder,'stock/adjust':adjust,'staff':saveStaff};
+    if (Object.hasOwn(actions,route)) {
+      let info=await data(request);
+      if (route==='staff' && info.password) {
+        if (typeof info.password!=='string' || info.password.length<12 || info.password.length>256) fail('Use a password with 12 to 256 characters.');
+        const salt=hex(crypto.getRandomValues(new Uint8Array(16)));
+        info={...info,password:salt+':'+await passwordHash(info.password,salt)};
+      }
+      const id=await update((current,operator)=>actions[route](current,info,operator));
+      return json({ok:true,id});
+    }
+  }
+  fail('Page or action could not be found.',404);
+}
+
+export default {
+  async fetch(request,env) {
+    try {
+      const url=new URL(request.url);
+      if (url.pathname.startsWith('/api/')) return await api(request,env,url);
+      if (!['GET','HEAD'].includes(request.method)) return json({error:'Method not allowed.'},405);
+      const asset=await env.ASSETS.fetch(request);
+      const combined=new Headers(asset.headers);
+      for (const [name,value] of Object.entries(headers)) combined.set(name,value);
+      return new Response(asset.body,{status:asset.status,headers:combined});
+    } catch (error) {
+      return json({error:error.status?error.message:'The request could not be completed.'},error.status || 500);
+    }
+  },
+};
