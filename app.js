@@ -282,38 +282,108 @@ function editHolder(card) {
 }
 
 async function issuePage(version) {
-  content.innerHTML = heading('Issue ration', 'Scan a household QR code or enter its cardholder ID or RC number.') +
-    '<section class="panel"><form id="lookup" class="controls"><label>Cardholder ID or RC number<input name="key" required value="' +
+  content.innerHTML = heading('Issue ration', 'Search by name or RC number, or scan a household QR code.') +
+    '<section class="panel"><form id="lookup" class="controls issue-lookup"><label>Name, RC number or cardholder ID' +
+    '<input name="key" type="search" autocomplete="off" enterkeyhint="search" required placeholder="First name or last few RC digits" value="' +
     esc(state.key.startsWith('STOCKROOM:') ? '' : state.key) + '"></label><label>Allotment month<input type="month" id="issue-month" value="' +
     esc(state.month) + '" required></label><div class="actions"><button class="primary">Find cardholder</button>' +
-    '<button type="button" id="scan">Scan QR</button></div></form><p id="lookup-error" class="form-error" role="alert"></p></section>' +
+    '<button type="button" id="scan">Scan QR</button></div></form><div id="issue-matches">' +
+    '<p id="issue-search-status" role="status"></p><ul class="issue-matches" aria-label="Matching cardholders" hidden></ul></div>' +
+    '<p id="lookup-error" class="form-error" role="alert"></p></section>' +
     '<div id="issue-detail"></div>';
+  const input = $('#lookup input[name=key]');
+  const results = $('#issue-matches ul');
+  const status = $('#issue-search-status');
+  const errorMessage = $('#lookup-error');
+  const detail = $('#issue-detail');
+  let timer;
+  let searchVersion = 0;
+  const open = (key) => {
+    state.key = key;
+    navigate('issue');
+  };
+  const search = async (submit = false) => {
+    clearTimeout(timer);
+    if (state.view !== version) return;
+    const request = ++searchVersion;
+    const term = input.value.trim();
+    results.hidden = true;
+    results.replaceChildren();
+    status.textContent = '';
+    errorMessage.textContent = '';
+    if (!term) return;
+    if (submit && (term === state.key || term.startsWith('STOCKROOM:'))) {
+      open(term);
+      return;
+    }
+    status.textContent = 'Searching…';
+    try {
+      const {rows} = await api('holders?' + query({q:term}));
+      if (state.view !== version || searchVersion !== request) return;
+      const needle = term.toLowerCase();
+      const exact = ({rc,id}) => rc.toLowerCase() === needle || id.toLowerCase() === needle;
+      const exactMatch = rows.find(exact);
+      if (submit && exactMatch) {
+        open(exactMatch.id);
+        return;
+      }
+      const rank = (row) => exact(row) ? 0 : row.rc.endsWith(needle) ? 1 : 2;
+      rows.sort((a,b) => rank(a) - rank(b));
+      status.textContent = rows.length ? number.format(rows.length) + (rows.length === 1 ? ' match' : ' matches') : 'No matching cardholders.';
+      results.innerHTML = rows.map((row) => '<li><button type="button" data-issue-holder="' + esc(row.id) +
+        '"><strong>' + esc(row.name) + '</strong><span>RC ' + esc(row.rc) + ' · ' + esc(row.id) +
+        '</span></button></li>').join('');
+      results.hidden = !rows.length;
+    } catch (error) {
+      if (state.view !== version || searchVersion !== request) return;
+      status.textContent = '';
+      errorMessage.textContent = error.message;
+    }
+  };
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    ++searchVersion;
+    state.key = '';
+    detail.replaceChildren();
+    results.hidden = true;
+    status.textContent = '';
+    errorMessage.textContent = '';
+    if (input.value.trim()) timer = setTimeout(() => search(), 160);
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowDown' || results.hidden) return;
+    event.preventDefault();
+    results.querySelector('button')?.focus();
+  });
+  results.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-issue-holder]');
+    if (button) open(button.dataset.issueHolder);
+  });
   bind('#issue-month', 'change', (event) => {
     if (event.target.value) {
       state.month = event.target.value;
-      navigate('issue');
-    }
+      if (state.key) navigate('issue');
+    } else event.target.value = state.month;
   });
   bind('#lookup', 'submit', (event) => {
     event.preventDefault();
-    state.key = new FormData(event.currentTarget).get('key').trim();
-    state.month = $('#issue-month').value;
-    navigate('issue');
+    search(true);
   });
   bind('#scan', 'click', scanQR);
-  if (!state.key) return;
+  const selected = state.key;
+  if (!selected) return;
   let result;
   try {
-    result = await api('holder?' + query({key:state.key, month:state.month}));
+    result = await api('holder?' + query({key:selected, month:state.month}));
   } catch (error) {
-    if (state.view === version) $('#lookup-error').textContent = error.message;
+    if (state.view === version && state.key === selected) errorMessage.textContent = error.message;
     return;
   }
-  if (state.view !== version) return;
+  if (state.view !== version || state.key !== selected) return;
   const card = result.holder;
   state.key = card.id;
-  $('#lookup input[name=key]').value = card.id;
-  $('#issue-detail').innerHTML = '<section class="panel"><div class="section-head"><div><h2>' + esc(card.name) +
+  input.value = card.id;
+  detail.innerHTML = '<section class="panel"><div class="section-head"><div><h2>' + esc(card.name) +
     '</h2><p>' + esc(card.id) + ' · ' + esc(card.rc) + ' · ' + esc(schemeName(card.scheme)) + (card.mobile ? ' · ' + esc(card.mobile) : '') +
     '</p></div><div class="actions">' + pill(card.kyc ? 'KYC done' : 'KYC pending', !card.kyc) +
     '<button id="show-qr">Show QR</button>' + (admin() ? '<button id="modify-holder">Edit details and allotment</button>' : '') +

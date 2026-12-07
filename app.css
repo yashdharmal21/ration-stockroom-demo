@@ -86,6 +86,13 @@ td select {min-width:10rem}
 .pill {display:inline-flex; align-items:center; padding:.17rem .58rem; border-radius:30px; background:var(--mint); color:#245740; font-weight:650; font-size:.78rem}
 .pill.warn {background:var(--warn); color:#714411}
 .controls,.field-grid {display:grid; grid-template-columns:repeat(auto-fit,minmax(155px,1fr)); gap:.8rem}
+.issue-lookup {grid-template-columns:minmax(0,1fr) minmax(9rem,12rem) auto; align-items:end}
+.issue-lookup label {min-width:0}
+#issue-search-status:not(:empty) {margin-bottom:.4rem; font-size:.85rem}
+#issue-matches:has(> p:empty):has(> ul[hidden]),#lookup-error:empty,#issue-detail:empty {display:none}
+.issue-matches {display:grid; gap:.35rem; max-height:17rem; overflow:auto; margin:0; padding:.3rem; list-style:none}
+.issue-matches button {width:100%; display:grid; gap:.1rem; justify-items:start; text-align:left; overflow-wrap:anywhere}
+.issue-matches span {color:var(--muted); font-size:.8rem; font-weight:500}
 .actions {justify-content:flex-start}
 .notice {padding:.75rem .9rem; background:var(--mint); border-radius:8px; color:var(--accent-dark)}
 .warning {background:var(--warn); color:#744817}
@@ -144,6 +151,7 @@ dialog::backdrop {background:#102b24aa}
   .heading .actions {width:100%}
   .heading .actions button {flex:1 1 8.5rem}
   .holder-controls {grid-template-columns:minmax(0,1fr)}
+  .issue-lookup {grid-template-columns:minmax(0,1fr)}
   #issue-form .sheet {border:0; max-height:none; overflow:visible}
   #issue-form table {display:block}
   #issue-form thead {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
