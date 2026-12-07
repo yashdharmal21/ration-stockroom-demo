@@ -8,7 +8,11 @@ import {stamp} from './dist/core.mjs';
 import worker from './dist/worker.mjs';
 import XLSX from './dist/xlsx.mjs';
 
-const month = stamp().slice(0,7);
+const day = stamp().slice(0,10);
+const month = day.slice(0,7);
+const previous = new Date(month + '-01T00:00:00Z');
+previous.setUTCMonth(previous.getUTCMonth()-1);
+const previousMonth = previous.toISOString().slice(0,7);
 const items = {Wheat:0, Rice:5000, Jowar:5000, Sugar:0};
 const fixturePassword = 'synthetic-test-password';
 const makeStaff = (id, role) => {
@@ -23,7 +27,7 @@ function database() {
   const data = {
     month,ledger:[],imports:[],visits:[],staff:[makeStaff('admin','admin'),makeStaff('operator','operator')],
     holders:[{id:'RC-TEST',rc:'999999999999',token:'synthetic-token',name:'Test household',mobile:'',
-      family:'Test Member',units:2,kyc:false,allotments:{[month]:items}}],
+      family:'Test Member',units:2,kyc:false,allotments:{[month]:items,[previousMonth]:items}}],
   };
   sqlite.prepare('INSERT INTO register_state(id,payload) VALUES(1,?)').run(gzipSync(JSON.stringify(data)));
   const db = {
@@ -82,16 +86,40 @@ test('Excel import, issuing stock and reporting in the hosted Worker',async()=>{
   assert.equal((await ok(await call('holders/monthly?preview=1',admin,register))).count,1);
   await ok(await call('holders/monthly',admin,register));
 
-  const sale={request_id:'SYNTHETIC-VISIT',holder:'RC-TEST',month,
+  const list=(await ok(await call('holders',admin))).rows;
+  const coverage={registered:3,names:['Test Member'],missing:2,extra:0};
+  assert.deepEqual(list[0].familyCoverage,coverage);
+  const lookup='holder?key=STOCKROOM:synthetic-token&month='+previousMonth;
+  assert.equal((await ok(await call(lookup,operator))).stock.Rice,20000);
+  const sale={request_id:'SYNTHETIC-VISIT',holder:'RC-TEST',month:previousMonth,
     lines:{Rice:{status:'sell',kg:'1'},Jowar:{status:'declined'}}};
+  const tooMuch={...sale,lines:{Rice:{status:'sell',kg:'6'}}};
+  assert.equal((await call('sales',operator,tooMuch)).status,400);
   await ok(await call('sales',operator,sale));
-  const card=(await ok(await call('holder?key=STOCKROOM:synthetic-token',admin))).holder;
+  const card=(await ok(await call(lookup,admin))).holder;
   assert.equal(card.units,3);
+  assert.deepEqual(card.familyCoverage,coverage);
   assert.equal(card.issued.Rice,1000);
   assert.equal(card.issued.Jowar,0);
   assert.equal((await ok(await call('dashboard',admin))).stock.Rice,19000);
   const visit=(await ok(await call('reports?month='+month,admin))).monthly;
-  assert.equal(visit.find(row=>row[6]==='Rice')[9],'operator');
+  const rice=visit.find(row=>row[6]==='Rice');
+  assert.equal(rice[9],'operator');
+  assert.equal(rice[1],previousMonth);
+  assert.equal((await ok(await call('reports?month='+previousMonth,admin))).monthly.length,0);
+  for(const [kind,sheetName,filename] of [
+    ['daily','Daily Sales','Daily_Sales_'+day+'.xlsx'],
+    ['monthly','Monthly Sales','Monthly_Sales_'+month+'.xlsx'],
+  ]){
+    const result=await call('workbook?kind='+kind+'&day='+day+'&month='+month,admin);
+    assert.equal(result.status,200);
+    assert.match(result.headers.get('Content-Disposition'),new RegExp(filename));
+    const book=XLSX.read(await result.arrayBuffer());
+    assert.deepEqual(book.SheetNames,[sheetName]);
+    const rows=XLSX.utils.sheet_to_json(book.Sheets[sheetName],{header:1});
+    assert.ok(rows[0].includes('Allotment month') && rows[0].includes('Issued kg') && rows[0].includes('Sold by ID'));
+    assert.equal(rows.find(row=>row[6]==='Rice')[1],previousMonth);
+  }
   const exported=await call('workbook?month='+month,admin);
   assert.equal(exported.status,200);
   assert.ok(XLSX.read(await exported.arrayBuffer()).SheetNames.includes('All Sales'));

@@ -1,6 +1,6 @@
 import XLSX from './xlsx.mjs';
 import {
-  items, salesColumns, ledgerColumns, receiptColumns, summaryColumns, fail, stamp, monthValue,
+  items, salesColumns, ledgerColumns, receiptColumns, summaryColumns, familyCoverage, fail, stamp, monthValue,
   findHolder, balances, profile, issue, reverse, saveHolder, adjust, saveStaff, sales, summary,
   ledgerRows, parseRegister, applyRegister, parseReceipts, applyReceipts,
 } from './core.mjs';
@@ -127,14 +127,21 @@ function workbook(shared,day,month,kind) {
   };
   if (kind==='template') {
     add('Monthly Stock',receiptColumns,items.map(item=>[month,'RECEIPT-'+month+'-01',item,null]));
+  } else if (kind==='daily' || kind==='monthly') {
+    const daily=kind==='daily';
+    add(daily?'Daily Sales':'Monthly Sales',salesColumns,sales(shared,daily?'day':'salesMonth',daily?day:month));
   } else {
     add('Stock Balance',['Item','Available kg'],Object.entries(balances(shared)).map(([item,g])=>[item,g/1000]));
     add('All Sales',salesColumns,sales(shared,'day',''));
     add('Daily Sales',salesColumns,sales(shared,'day',day));
-    add('Monthly Sales',salesColumns,sales(shared,'month',month));
+    add('Monthly Sales',salesColumns,sales(shared,'salesMonth',month));
     add('Monthly Totals',summaryColumns,summary(shared,month));
-    add('Cardholders',['Cardholder ID','Name','RC Number','Mobile','Family Count','Family Members','KYC'],shared.holders.map(h=>
-      [h.id,h.name,h.rc,h.mobile,h.units??h.family.split('\n').filter(Boolean).length,h.family,h.kyc?'Done':'Pending']));
+    add('Cardholders',['Cardholder ID','Name','RC Number','Mobile','Registered Members','Names on File',
+      'Names Missing','Extra Names','Names','KYC'],shared.holders.map(h=>{
+      const coverage=familyCoverage(h);
+      return [h.id,h.name,h.rc,h.mobile,coverage.registered,coverage.names.length,coverage.missing,
+        coverage.extra,coverage.names.join('\n'),h.kyc?'Done':'Pending'];
+    }));
     add('Allotments',['Month','Cardholder ID','Name','Item','Allotted kg','Issued kg','Pending kg'],shared.holders.flatMap(h=>
       Object.keys(h.allotments).flatMap(m=>{
         const card=profile(shared,h,m);
@@ -142,7 +149,9 @@ function workbook(shared,day,month,kind) {
       })));
     add('Stock Ledger',ledgerColumns,ledgerRows(shared));
   }
-  const name=kind==='template'?'Monthly_Stock_Template.xlsx':'Ration_Stockroom.xlsx';
+  const filenames={template:'Monthly_Stock_Template.xlsx',daily:'Daily_Sales_'+day+'.xlsx',
+    monthly:'Monthly_Sales_'+month+'.xlsx'};
+  const name=Object.hasOwn(filenames,kind)?filenames[kind]:'Ration_Stockroom.xlsx';
   return makeResponse(XLSX.write(book,{type:'array',bookType:'xlsx'}),200,{
     'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     'Content-Disposition':'attachment; filename="'+name+'"',
@@ -188,9 +197,9 @@ async function api(request,env,url) {
     if (route==='holders') {
       const term=(url.searchParams.get('q') || '').trim().toLowerCase();
       const rows=shared.holders.filter(h=>[h.id,h.rc,h.name,h.mobile,h.family].some(v=>String(v).toLowerCase().includes(term)));
-      return json({rows:rows.sort((a,b)=>a.name.localeCompare(b.name)).map(({token,allotments,...holder})=>holder)});
+      return json({rows:rows.sort((a,b)=>a.name.localeCompare(b.name)).map(({token,allotments,...holder})=>({...holder,familyCoverage:familyCoverage(holder)}))});
     }
-    if (route==='reports') return json({columns:salesColumns,daily:sales(shared,'day',day),monthly:sales(shared,'month',month),summary:summary(shared,month)});
+    if (route==='reports') return json({columns:salesColumns,daily:sales(shared,'day',day),monthly:sales(shared,'salesMonth',month),summary:summary(shared,month)});
     if (route==='ledger') return json({columns:ledgerColumns,rows:ledgerRows(shared)});
     if (route==='staff') return json({rows:shared.staff.map(staffInfo)});
     if (route==='workbook') return workbook(shared,day,month,url.searchParams.get('kind'));

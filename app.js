@@ -6,12 +6,31 @@ const content = $('#content');
 const modal = $('#modal');
 const number = new Intl.NumberFormat('en-IN', {maximumFractionDigits: 3});
 const kg = (grams) => number.format(grams / 1000);
-const familySize = (card) => card.units ?? card.family.split('\n').filter(Boolean).length;
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (character) =>
   ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[character]));
 const admin = () => state.staff?.role === 'admin';
 const query = (options) => new URLSearchParams(options).toString();
 let toastTimer;
+
+const familyStatus = ({names,missing,extra}) => {
+  if (extra) return names.length + ' listed · ' + extra + ' extra';
+  if (missing) return names.length + ' listed · ' + missing + ' missing';
+  return names.length + ' listed';
+};
+
+function memberDetails(coverage) {
+  const list = coverage.names.length
+    ? '<ul class="member-names">' + coverage.names.map(name=>'<li>'+esc(name)+'</li>').join('') + '</ul>'
+    : '<p>No member names are on file for this card.</p>';
+  const notice = coverage.extra
+    ? '<p class="notice warning">The name list has '+esc(coverage.extra)+' more entries than the register. Review the family list.</p>'
+    : coverage.missing
+      ? '<p class="notice warning">Names are missing for '+esc(coverage.missing)+' registered ' +
+        (coverage.missing===1?'member.':'members.')+'</p>'
+      : '';
+  return '<details open><summary>Family names · '+esc(coverage.names.length)+' listed / '+
+    esc(coverage.registered)+' registered</summary>'+list+notice+'</details>';
+}
 
 function toast(message, error = false) {
   const element = $('#toast');
@@ -155,8 +174,11 @@ function holders(version) {
     admin() ? '<div class="actions">' + (window.stockroomDemo.shop ?
       '<button id="import-register">Import current register</button>' : '') +
       '<button class="primary" id="new-holder">Add cardholder</button></div>' : '') +
-    '<section class="panel"><label>Search cardholders<input id="holder-filter" type="search" placeholder="Name, RC number, mobile or cardholder ID"></label>' +
-    '<div id="holder-sheet"></div></section>';
+    '<section class="panel"><div class="controls"><label>Search cardholders<input id="holder-filter" type="search" ' +
+    'placeholder="Name, RC number, mobile or cardholder ID"></label>' +
+    '<label>Family names<select id="name-filter"><option value="">All households</option>' +
+    '<option value="missing">Missing names</option><option value="extra">Extra names listed</option>' +
+    '<option value="complete">Complete name list</option></select></label></div><div id="holder-sheet"></div></section>';
   let sequence = 0;
   let delay;
   const load = async () => {
@@ -164,10 +186,14 @@ function holders(version) {
     const filter = $('#holder-filter').value;
     const {rows} = await api('holders?' + query({q: filter}));
     if (state.view !== version || index !== sequence) return;
-    $('#holder-sheet').innerHTML = sheet(['Cardholder ID','Name','RC number','Family size','Mobile','KYC','Record'],
-      rows.map((row) => [row.id,row.name,row.rc,familySize(row),row.mobile || '—',
+    const status=$('#name-filter').value;
+    const visible=rows.filter(({familyCoverage:c})=>!status ||
+      (status==='complete' ? !c.missing && !c.extra : c[status]>0));
+    $('#holder-sheet').innerHTML = sheet(['Cardholder ID','Name','RC number','Registered members','Names on file','Mobile','KYC','Record'],
+      visible.map((row) => [row.id,row.name,row.rc,row.familyCoverage.registered,
+        familyStatus(row.familyCoverage),row.mobile || '—',
         pill(row.kyc ? 'Done' : 'Pending', !row.kyc),
-        '<button data-open="' + esc(row.id) + '">Open</button>']), {html:[5,6]});
+        '<button data-open="' + esc(row.id) + '">Open</button>']), {html:[6,7]});
   };
   bind('#holder-filter', 'input', () => {
     clearTimeout(delay);
@@ -175,6 +201,7 @@ function holders(version) {
       if (state.view === version) load().catch((error) => toast(error.message, true));
     }, 180);
   });
+  bind('#name-filter','change',()=>load().catch(error=>toast(error.message,true)));
   bind('#holder-sheet', 'click', (event) => {
     const button = event.target.closest('[data-open]');
     if (button) {
@@ -269,12 +296,10 @@ async function issuePage(version) {
   state.key = card.id;
   $('#lookup input[name=key]').value = card.id;
   $('#issue-detail').innerHTML = '<section class="panel"><div class="section-head"><div><h2>' + esc(card.name) +
-    '</h2><p>' + esc(card.id) + ' · ' + esc(card.rc) + ' · ' + familySize(card) +
-    ' family members' + (card.mobile ? ' · ' + esc(card.mobile) : '') +
+    '</h2><p>' + esc(card.id) + ' · ' + esc(card.rc) + (card.mobile ? ' · ' + esc(card.mobile) : '') +
     '</p></div><div class="actions">' + pill(card.kyc ? 'KYC done' : 'KYC pending', !card.kyc) +
     '<button id="show-qr">Show QR</button>' + (admin() ? '<button id="modify-holder">Edit details and allotment</button>' : '') +
-    '</div></div>' + (card.family ? '<details><summary>Family members</summary><p>' +
-    esc(card.family).replace(/\n/g, '<br>') + '</p></details>' : '') +
+    '</div></div>' + memberDetails(card.familyCoverage) +
     '<form id="issue-form"><div class="section-head"><h3>Allotment for ' + esc(state.month) + '</h3><span class="muted">Quantities in kg</span></div>' +
     sheet(['Item','Allotted','Already issued','Pending','In stock','Outcome','Issue kg'],
       state.items.map((item) => {
@@ -438,6 +463,14 @@ async function stock(version) {
   });
 }
 
+function salesDownload(kind,filters) {
+  if (!admin()) return '';
+  const text=kind==='daily'?'Download daily Excel':'Download monthly Excel';
+  const url=window.stockroomDemo.workbookUrl?.(kind,filters);
+  return url ? '<a class="button" href="'+esc(url)+'" download>'+text+'</a>' :
+    '<button type="button" data-sales-export="'+kind+'">'+text+'</button>';
+}
+
 async function updateReports(version) {
   const filters = {month:state.month, day:state.day};
   const result = await api('reports?' + query(filters));
@@ -451,10 +484,10 @@ async function updateReports(version) {
     '<button data-reverse="' + esc(row[2]) + '">Reverse visit</button>' : '—'] : [])]);
   const options = {html:admin() ? [16] : []};
   const markup = '<section class="panel"><div class="section-head"><h2>Daily sales</h2><span class="muted">' +
-    esc(state.day) + '</span></div>' + sheet(columns, cells(result.daily), options) + '</section>' +
+    esc(state.day) + '</span>' + salesDownload('daily',filters) + '</div>' + sheet(columns,cells(result.daily),options) + '</section>' +
     '<section class="panel"><div class="section-head"><h2>Monthly sales</h2><span class="muted">' + esc(state.month) +
-    '</span></div>' + sheet(columns, cells(result.monthly), options) + '</section>' +
-    '<section class="panel"><h2>Monthly totals</h2>' +
+    '</span>' + salesDownload('monthly',filters) + '</div>' + sheet(columns,cells(result.monthly),options) + '</section>' +
+    '<section class="panel"><h2>Allotment totals for ' + esc(state.month) + '</h2>' +
     sheet(['Month','Item','Allotted kg','Issued kg','Pending kg'], result.summary) + '</section>';
   wrapper.innerHTML = markup;
 }
@@ -468,10 +501,10 @@ async function exportFile(kind) {
 }
 
 function reports(version) {
-  content.innerHTML = heading('Sales sheets', 'Daily sales, monthly distribution and outstanding allotments.',
+  content.innerHTML = heading('Sales sheets', 'Daily and monthly sales and outstanding household allotments.',
     admin() ? '<button class="primary" id="export">Download Excel</button>' : '') +
-    '<div class="panel controls"><label>Sales day<input type="date" id="report-day" value="' + esc(state.day) +
-    '"></label><label>Allotment month<input type="month" id="report-month" value="' + esc(state.month) +
+    '<div class="panel controls"><label>Sales day (IST)<input type="date" id="report-day" value="' + esc(state.day) +
+    '"></label><label>Sales month (IST)<input type="month" id="report-month" value="' + esc(state.month) +
     '"></label></div><div id="report-tables" class="report-tables"></div>';
   bind('#export', 'click', () => exportFile('workbook'));
   const change = (key) => (event) => {
@@ -483,6 +516,11 @@ function reports(version) {
   bind('#report-day', 'change', change('day'));
   bind('#report-month', 'change', change('month'));
   bind('#report-tables', 'click', (event) => {
+    const download=event.target.closest('[data-sales-export]');
+    if (download) {
+      exportFile(download.dataset.salesExport);
+      return;
+    }
     const action = event.target.closest('[data-reverse]');
     if (!action) return;
     showModal('Reverse this visit?', '<p>All items issued in this visit will be returned to warehouse stock. The original rows stay in the report.</p>' +

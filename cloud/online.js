@@ -25,8 +25,10 @@
     return code.createDataURL(6,24);
   }
 
-  async function exportFile(kind, {day,month}) {
-    const response = await fetch('/api/workbook?' + new URLSearchParams({kind,day,month}),{cache:'no-store'});
+  const workbookUrl = (kind,{day,month}) => '/api/workbook?' + new URLSearchParams({kind,day,month});
+
+  async function exportFile(kind, filters) {
+    const response = await fetch(workbookUrl(kind,filters),{cache:'no-store'});
     if (!response.ok) {
       const payload = await response.json();
       throw new Error(payload.error || 'Excel export failed.');
@@ -39,5 +41,5 @@
     setTimeout(() => URL.revokeObjectURL(url),1000);
   }
 
-  window.stockroomDemo = {request,qr,exportFile,shop:true};
+  window.stockroomDemo = {request,qr,exportFile,workbookUrl,shop:true};
 })();

@@ -52,6 +52,17 @@
 
   const emptyAmounts = () => Object.fromEntries(items.map((item) => [item, 0]));
 
+  function familyCoverage({units,family}) {
+    const unique = new Map();
+    for (const line of String(family ?? '').split(/\r?\n/)) {
+      const name=line.trim().replace(/\s+/g,' ');
+      if (name && !unique.has(name.toLowerCase())) unique.set(name.toLowerCase(),name);
+    }
+    const names=[...unique.values()];
+    const registered=units ?? names.length;
+    return {registered,names,missing:Math.max(0,registered-names.length),extra:Math.max(0,names.length-registered)};
+  }
+
   function demoHolder(number, month) {
     const size = 2 + number % 5;
     const name = 'User ' + number;
@@ -209,7 +220,7 @@
       if (visit.holder !== holder.id || visit.month !== month || visit.reversed) continue;
       for (const line of visit.lines) issued[line.item] += line.grams;
     }
-    return {...info,allotted,issued};
+    return {...info,familyCoverage:familyCoverage(info),allotted,issued};
   }
 
   function move(db, item, grams, month, kind, reference, staff) {
@@ -302,7 +313,11 @@
   }
 
   function sales(db, property, filter) {
-    return db.visits.slice().reverse().filter((visit) => !filter || (property === 'day' ? visit.stamp.slice(0,10) : visit.month) === filter)
+    const periodOf = {
+      day: (visit) => visit.stamp.slice(0,10),
+      salesMonth: (visit) => visit.stamp.slice(0,7),
+    }[property];
+    return db.visits.slice().reverse().filter((visit) => !filter || periodOf(visit) === filter)
       .flatMap((visit) => visit.lines.map((line) =>
         [visit.stamp.slice(0,10),visit.month,visit.id,visit.holder,visit.name,visit.rc,line.item,line.grams / 1000,
           line.status,visit.staff,visit.staffName,visit.stamp.slice(11,19),visit.reversed ? 'Yes' : 'No',
@@ -519,9 +534,10 @@
     if (action === 'holders') {
       const term = (url.searchParams.get('q') || '').trim().toLowerCase();
       return {rows:db.holders.filter((row) => [row.id,row.rc,row.name,row.mobile,row.family].some((value) =>
-        value.toLowerCase().includes(term))).sort((a,b) => a.name.localeCompare(b.name,undefined,{numeric:true}))};
+        value.toLowerCase().includes(term))).sort((a,b) => a.name.localeCompare(b.name,undefined,{numeric:true}))
+        .map(row=>({...row,familyCoverage:familyCoverage(row)}))};
     }
-    if (action === 'reports') return {columns:salesColumns,daily:sales(db,'day',day),monthly:sales(db,'month',month),summary:summary(db,month)};
+    if (action === 'reports') return {columns:salesColumns,daily:sales(db,'day',day),monthly:sales(db,'salesMonth',month),summary:summary(db,month)};
     if (action === 'ledger') return {columns:ledgerColumns,rows:ledgerRows(db)};
     if (action === 'staff') return {rows:db.staff.map(staffInfo)};
     fail('Page is unavailable.',404);
@@ -555,13 +571,22 @@
         [currentMonth,'DEMO-RECEIPT-' + currentMonth,item,[150,200,60,25][index]]));
       return library.writeFile(workbook,'Monthly_Stock_Template.xlsx');
     }
+    if (kind === 'daily' || kind === 'monthly') {
+      const daily=kind==='daily';
+      add(daily?'Daily Sales':'Monthly Sales',salesColumns,sales(db,daily?'day':'salesMonth',daily?day:month));
+      return library.writeFile(workbook,(daily?'Daily_Sales_':'Monthly_Sales_')+(daily?day:month)+'.xlsx');
+    }
     add('Stock Balance',['Item','Available kg'],Object.entries(balances(db)).map(([item,value]) => [item,value/1000]));
     add('All Sales',salesColumns,sales(db,'day',''));
     add('Daily Sales',salesColumns,sales(db,'day',day));
-    add('Monthly Sales',salesColumns,sales(db,'month',month));
+    add('Monthly Sales',salesColumns,sales(db,'salesMonth',month));
     add('Monthly Totals',summaryColumns,summary(db,month));
-    add('Cardholders',['Cardholder ID','Name','RC Number','Mobile','Family Count','Family Members','KYC'],db.holders.map((row) =>
-      [row.id,row.name,row.rc,row.mobile,row.units ?? row.family.split('\n').filter(Boolean).length,row.family,row.kyc ? 'Done' : 'Not done']));
+    add('Cardholders',['Cardholder ID','Name','RC Number','Mobile','Registered Members','Names on File',
+      'Names Missing','Extra Names','Names','KYC'],db.holders.map(row=>{
+      const coverage=familyCoverage(row);
+      return [row.id,row.name,row.rc,row.mobile,coverage.registered,coverage.names.length,coverage.missing,
+        coverage.extra,coverage.names.join('\n'),row.kyc?'Done':'Pending'];
+    }));
     add('Allotments',['Month','Cardholder ID','Name','Item','Allotted kg','Issued kg','Pending kg'],db.holders.flatMap((row) =>
       Object.entries(row.allotments).flatMap(([period,allotment]) => {
         const {issued} = profile(db,row,period);

@@ -22,7 +22,7 @@ const helpers = [
 ].join('\n').replaceAll("window.XLSX","XLSX")
   .replace("if (!password || (!shop && (password.length < 12 || password.length > 256)))", "if (!password)")
   .replace("allotments:{}};","token:crypto.randomUUID(),allotments:{}};");
-const exports = 'items, salesColumns, ledgerColumns, receiptColumns, summaryColumns, fail, stamp, monthValue, findHolder, balances, profile, issue, reverse, saveHolder, adjust, saveStaff, sales, summary, ledgerRows, parseRegister, applyRegister, parseReceipts, applyReceipts';
+const exports = 'items, salesColumns, ledgerColumns, receiptColumns, summaryColumns, familyCoverage, fail, stamp, monthValue, findHolder, balances, profile, issue, reverse, saveHolder, adjust, saveStaff, sales, summary, ledgerRows, parseRegister, applyRegister, parseReceipts, applyReceipts';
 await writeFile(new URL('core.mjs',dist), "import XLSX from './xlsx.mjs';\n" + helpers + '\nexport {' + exports + '};\n');
 await copyFile(new URL('worker.mjs',import.meta.url),new URL('worker.mjs',dist));
 for (const path of ['app.js','app.css','qr-scanner.js','qrcode.js','jsQR-LICENSE.txt','XLSX-LICENSE.txt']) {
