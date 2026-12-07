@@ -22,14 +22,14 @@ const helpers = [
 ].join('\n').replaceAll("window.XLSX","XLSX")
   .replace("if (!password || (!shop && (password.length < 12 || password.length > 256)))", "if (!password)")
   .replace("allotments:{}};","token:crypto.randomUUID(),allotments:{}};");
-const exports = 'items, salesColumns, ledgerColumns, receiptColumns, summaryColumns, familyCoverage, fail, stamp, monthValue, findHolder, balances, profile, issue, reverse, saveHolder, adjust, saveStaff, sales, summary, ledgerRows, parseRegister, applyRegister, parseReceipts, applyReceipts';
+const exports = 'items, salesColumns, ledgerColumns, receiptColumns, summaryColumns, stockSchemes, schemeRates, familyCoverage, fail, stamp, monthValue, findHolder, balances, stockBalances, profile, issue, reverse, saveHolder, adjust, saveStaff, sales, summary, ledgerRows, parseRegister, applyRegister, parseReceipts, applyReceipts, receiveStock, allocateStock';
 await writeFile(new URL('core.mjs',dist), "import XLSX from './xlsx.mjs';\n" + helpers + '\nexport {' + exports + '};\n');
 await copyFile(new URL('worker.mjs',import.meta.url),new URL('worker.mjs',dist));
 for (const path of ['app.js','app.css','qr-scanner.js','qrcode.js','jsQR-LICENSE.txt','XLSX-LICENSE.txt']) {
   await copyFile(new URL(path,root),new URL(path,assets));
 }
 await copyFile(new URL('online.js',import.meta.url),new URL('online.js',assets));
-for (const path of ['initialize.html','initialize.js']) {
+for (const path of ['initialize.html','initialize.js','scheme-setup.html','scheme-setup.js']) {
   await copyFile(new URL(path,import.meta.url),new URL(path,assets));
 }
 let page = await readFile(new URL('offline.html',root),'utf8');

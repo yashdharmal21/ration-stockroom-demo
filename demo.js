@@ -12,9 +12,11 @@
   const rosterVersion = 2;
   const salesColumns = ['Day (IST)', 'Allotment month', 'Transaction', 'Cardholder ID', 'Cardholder', 'RC number',
     'Item', 'Issued kg', 'Outcome', 'Sold by ID', 'Sold by', 'Time (IST)', 'Reversed', 'Reversed by',
-    'Correction reason', 'Reversed at (IST)'];
-  const ledgerColumns = ['Time (IST)', 'Stock month', 'Item', 'Movement', 'Net kg', 'Balance after (kg)', 'Reference', 'Staff ID'];
-  const receiptColumns = ['Month', 'Delivery Reference', 'Item', 'Received kg'];
+    'Correction reason', 'Reversed at (IST)', 'Scheme'];
+  const stockSchemes=['PHH','AAY','Unassigned'];
+  const schemeRates={PHH:{Rice:3,Jowar:2},AAY:{Rice:20,Jowar:15,Sugar:1}};
+  const ledgerColumns = ['Time (IST)', 'Stock month', 'Item', 'Movement', 'Net kg', 'Balance after (kg)', 'Reference', 'Staff ID', 'Scheme'];
+  const receiptColumns = ['Month', 'Delivery Reference', 'Item', 'Received kg', 'Scheme'];
   const summaryColumns = ['Month', 'Item', 'Allotted kg', 'Issued kg', 'Pending kg'];
 
   function fail(message, status = 400) {
@@ -61,6 +63,23 @@
     const names=[...unique.values()];
     const registered=units ?? names.length;
     return {registered,names,missing:Math.max(0,registered-names.length),extra:Math.max(0,names.length-registered)};
+  }
+
+  function stockScheme(value, allowUnassigned=false) {
+    const input=String(value ?? '').trim().toUpperCase();
+    if (input==='PHH' || input==='PPHH') return 'PHH';
+    if (['AAY','ANTYODAYA','ANTYODAY','ANTYADAY'].includes(input)) return 'AAY';
+    if (allowUnassigned && (!input || input==='UNASSIGNED')) return 'Unassigned';
+    fail('Choose PHH or Antyodaya (AAY).');
+  }
+
+  function schemeFor(card,month) {
+    return card.schemes?.[month] || card.scheme || 'Unassigned';
+  }
+
+  function stockItem(value) {
+    const label=String(value ?? '').trim().toLowerCase();
+    return items.find((name)=>name.toLowerCase()===label) || (['jwar','jowar'].includes(label)?'Jowar':null);
   }
 
   function demoHolder(number, month) {
@@ -206,10 +225,14 @@
     return holder;
   }
 
-  function balances(db) {
+  function balances(db,scheme) {
     const stock = emptyAmounts();
-    for (const row of db.ledger) stock[row.item] += row.grams;
+    for (const row of db.ledger) if (!scheme || (row.scheme || 'Unassigned')===scheme) stock[row.item] += row.grams;
     return stock;
+  }
+
+  function stockBalances(db) {
+    return Object.fromEntries(stockSchemes.map(scheme=>[scheme,balances(db,scheme)]));
   }
 
   function profile(db, holder, month) {
@@ -220,11 +243,11 @@
       if (visit.holder !== holder.id || visit.month !== month || visit.reversed) continue;
       for (const line of visit.lines) issued[line.item] += line.grams;
     }
-    return {...info,familyCoverage:familyCoverage(info),allotted,issued};
+    return {...info,scheme:schemeFor(holder,month),familyCoverage:familyCoverage(info),allotted,issued};
   }
 
-  function move(db, item, grams, month, kind, reference, staff) {
-    db.ledger.push({stamp:stamp(),item,grams,month,kind,reference,staff});
+  function move(db, item, grams, month, kind, reference, staff, scheme='Unassigned') {
+    db.ledger.push({stamp:stamp(),item,grams,month,kind,reference,staff,scheme});
   }
 
   function issue(db, data, staff) {
@@ -236,7 +259,7 @@
     }
     const month = monthValue(data.month);
     const card = profile(db,findHolder(db,data.holder),month);
-    const stock = balances(db);
+    const stock = balances(db,card.scheme);
     const lines = [];
     for (const item of items) {
       const choice = data.lines[item];
@@ -254,8 +277,8 @@
       }
     }
     if (!lines.length) fail('Choose an outcome for at least one item.');
-    db.visits.push({id,holder:card.id,name:card.name,rc:card.rc,month,stamp:stamp(),staff:staff.id,staffName:staff.name,lines});
-    for (const line of lines) if (line.grams) move(db,line.item,-line.grams,month,'Issue',id,staff.id);
+    db.visits.push({id,holder:card.id,name:card.name,rc:card.rc,month,stamp:stamp(),staff:staff.id,staffName:staff.name,scheme:card.scheme,lines});
+    for (const line of lines) if (line.grams) move(db,line.item,-line.grams,month,'Issue',id,staff.id,card.scheme);
     return id;
   }
 
@@ -265,13 +288,15 @@
     visit.reason = field(data.reason,'Correction reason',500);
     visit.reversed = stamp();
     visit.reversedBy = staff.id;
-    for (const line of visit.lines) if (line.grams) move(db,line.item,line.grams,visit.month,'Reversal',visit.id,staff.id);
+    for (const line of visit.lines) if (line.grams) move(db,line.item,line.grams,visit.month,'Reversal',visit.id,staff.id,visit.scheme || 'Unassigned');
   }
 
   function saveHolder(db,data) {
     const holder = data.id ? findHolder(db,data.id) :
       {id:'RC-' + crypto.randomUUID().slice(0,8).toUpperCase(),allotments:{}};
     const month = monthValue(data.month);
+    const scheme=data.scheme===undefined?schemeFor(holder,month):
+      (data.scheme==='Other'?'Other':stockScheme(data.scheme,true));
     const name = field(data.name,'Name');
     const rc = field(data.rc,'Ration card number',40).toUpperCase();
     const mobile = String(data.mobile ?? '').trim();
@@ -286,6 +311,8 @@
       return [item,amount];
     }));
     Object.assign(holder,{name,rc,mobile,family,kyc:data.kyc === true});
+    holder.schemes={...holder.schemes,[month]:scheme};
+    if (!holder.scheme || month>=db.month) holder.scheme=scheme;
     holder.allotments[month] = allotted;
     if (!data.id) db.holders.push(holder);
     return holder.id;
@@ -295,8 +322,9 @@
     const item = data.item;
     if (!items.includes(item)) fail('Choose an item.');
     const amount = quantity(data.kg);
-    if (!amount || balances(db)[item] + amount < 0) fail('Enter a nonzero adjustment that leaves stock at or above zero.');
-    move(db,item,amount,stamp().slice(0,7),'Adjustment',field(data.reason,'Adjustment reason',500),staff.id);
+    const scheme=stockScheme(data.scheme,true);
+    if (!amount || balances(db,scheme)[item] + amount < 0) fail('Enter a nonzero adjustment that leaves stock at or above zero.');
+    move(db,item,amount,stamp().slice(0,7),'Adjustment',field(data.reason,'Adjustment reason',500),staff.id,scheme);
   }
 
   function saveStaff(db,data,admin) {
@@ -321,7 +349,7 @@
       .flatMap((visit) => visit.lines.map((line) =>
         [visit.stamp.slice(0,10),visit.month,visit.id,visit.holder,visit.name,visit.rc,line.item,line.grams / 1000,
           line.status,visit.staff,visit.staffName,visit.stamp.slice(11,19),visit.reversed ? 'Yes' : 'No',
-          visit.reversedBy || '',visit.reason || '',visit.reversed || '']));
+          visit.reversedBy || '',visit.reason || '',visit.reversed || '',visit.scheme || 'Unassigned']));
   }
 
   function summary(db,month) {
@@ -338,10 +366,11 @@
   }
 
   function ledgerRows(db) {
-    const running = emptyAmounts();
+    const running = Object.fromEntries(stockSchemes.map(scheme=>[scheme,emptyAmounts()]));
     return db.ledger.map((row) => {
-      running[row.item] += row.grams;
-      return [row.stamp,row.month,row.item,row.kind,row.grams/1000,running[row.item]/1000,row.reference,row.staff];
+      const scheme=row.scheme || 'Unassigned';
+      running[scheme][row.item] += row.grams;
+      return [row.stamp,row.month,row.item,row.kind,row.grams/1000,running[scheme][row.item]/1000,row.reference,row.staff,scheme];
     }).reverse();
   }
 
@@ -365,6 +394,7 @@
     const labels = rows.shift().map((cell) => String(cell ?? '').toLowerCase().replace(/[^a-z0-9]/g,''));
     const rcColumn = labels.findIndex((label) => label === 'rcid' || label === 'rcnumber');
     const unitsColumn = labels.indexOf('units');
+    const schemeColumn=labels.indexOf('scheme');
     if (rcColumn < 0 || rows.length > 5000) fail('Use a current register with an RC Id column and up to 5,000 rows.');
     const monthNumber = month.split('-')[1];
     const itemColumns = items.flatMap((item) => {
@@ -388,20 +418,39 @@
         amounts[item] = quantity(row[column]);
         if (amounts[item] < 0) fail('Allotments cannot be negative.');
       }
-      result.set(rc,{units,amounts});
+      const code=String(row[schemeColumn] ?? '').trim().toUpperCase();
+      const scheme=code?(code==='PHH'||code==='AAY'?code:'Other'):null;
+      result.set(rc,{units,amounts,scheme});
     }
     if (!result.size) fail('The workbook contains no ration cards.');
     return {rows:result,items:itemColumns.map(([item]) => item)};
   }
 
-  function applyRegister(db, register, month, preview) {
+  function applyRegister(db, register, month, preview, mode='workbook') {
     const index = new Map(db.holders.map((card) => [card.rc,card]));
     let added = 0;
-    for (const [rc, {units,amounts}] of register.rows) {
+    if (!['workbook','rates','classify'].includes(mode)) fail('Select a valid register import mode.');
+    const counts={PHH:0,AAY:0,Other:0,Unassigned:0};
+    for (const [rc, row] of register.rows) {
       let holder = index.get(rc);
+      const {units,scheme}=row;
+      const selected=scheme || (holder && schemeFor(holder,month)) || 'Unassigned';
+      counts[selected]++;
+      if (mode==='classify' && (!holder || !scheme)) continue;
+      let amounts=row.amounts;
+      if (mode==='rates' && schemeRates[selected]) {
+        const members=units ?? holder?.units;
+        if (selected==='PHH' && members==null) fail('PHH card ending '+rc.slice(-4)+' is missing its Units count.');
+        const factor=selected==='PHH'?members:1;
+        amounts=Object.fromEntries(items.map(item=>{
+          const sugarEligible=(row.amounts.Sugar ?? holder?.allotments[month]?.Sugar ?? 0)>0;
+          const rate=item==='Sugar' && !sugarEligible ? 0 : schemeRates[selected][item] || 0;
+          return [item,rate*factor*1000];
+        }));
+      }
       if (holder) {
         const {issued} = profile(db,holder,month);
-        if (Object.entries(amounts).some(([item,kg]) => kg < issued[item])) fail('A new allotment is less than an amount already issued.');
+        if (mode!=='classify' && Object.entries(amounts).some(([item,kg]) => kg < issued[item])) fail('A new allotment is less than an amount already issued.');
       } else {
         added++;
         if (!preview) {
@@ -411,12 +460,18 @@
         }
       }
       if (!preview) {
-        holder.units = units ?? holder.units;
-        holder.allotments[month] = {...emptyAmounts(),...holder.allotments[month],...amounts};
+        if (scheme) {
+          holder.schemes={...holder.schemes,[month]:scheme};
+          if (!holder.scheme || month>=db.month) holder.scheme=scheme;
+        }
+        if (mode!=='classify') {
+          holder.units = units ?? holder.units;
+          holder.allotments[month] = {...emptyAmounts(),...holder.allotments[month],...amounts};
+        }
       }
     }
-    if (!preview) db.month = month;
-    return {count:register.rows.size,added,items:register.items,month};
+    if (!preview && mode!=='classify') db.month = month;
+    return {count:register.rows.size,added,items:register.items,month,schemes:counts};
   }
 
   async function parseReceipts(file) {
@@ -433,7 +488,7 @@
     const records = parser.utils.sheet_to_json(page,{header:1,blankrows:false});
     const header = records.shift();
     if (!receiptColumns.every((label,index) => String(header?.[index] ?? '').trim() === label)) {
-      fail('Use the four headers from the monthly stock template.');
+      fail('Use the five headers from the monthly stock template, including Scheme.');
     }
     if (records.length > 2000) fail('A receipt can contain up to 2,000 rows.');
     const deliveries = new Map();
@@ -442,12 +497,12 @@
       const month = monthValue(record[0] instanceof Date ? record[0].toISOString().slice(0,7) : record[0]);
       if (month > current) fail('Stock cannot be received for a future month.');
       const reference = field(record[1],'Delivery reference',80).toUpperCase();
-      const label = String(record[2] ?? '').trim().toLowerCase();
-      const item = items.find((name) => name.toLowerCase() === label);
+      const item=stockItem(record[2]);
+      const scheme=stockScheme(record[4]);
       const amount = quantity(record[3]);
       if (!item || amount <= 0) fail('Each row must have a supported item and a positive received quantity.');
-      const key = month + '|' + reference;
-      if (!deliveries.has(key)) deliveries.set(key,{month,reference,amounts:{}});
+      const key=month+'|'+scheme+'|'+reference;
+      if (!deliveries.has(key)) deliveries.set(key,{month,reference,scheme,amounts:{}});
       const delivery = deliveries.get(key);
       if (item in delivery.amounts) fail(item + ' appears twice for delivery ' + reference + '.');
       delivery.amounts[item] = amount;
@@ -457,16 +512,49 @@
   }
 
   function applyReceipts(db,deliveries,staff,preview) {
-    return deliveries.flatMap(({month,reference,amounts}) => {
-      const prior = db.imports.find((row) => row.month === month && row.reference === reference);
+    return deliveries.flatMap(({month,reference,scheme,amounts}) => {
+      const prior = db.imports.find((row) => row.month === month && row.reference === reference && (row.scheme || 'Unassigned')===scheme);
       if (prior && items.some((item) => prior.amounts[item] !== amounts[item])) fail('Delivery ' + reference + ' has different quantities than an existing import.');
       if (!prior && !preview) {
-        db.imports.push({month,reference,amounts});
-        for (const [item,amount] of Object.entries(amounts)) move(db,item,amount,month,'Receipt',reference,staff.id);
+        db.imports.push({month,reference,scheme,amounts});
+        for (const [item,amount] of Object.entries(amounts)) move(db,item,amount,month,'Receipt',reference,staff.id,scheme);
       }
       return Object.entries(amounts).map(([item,amount]) =>
-        [month,reference,item,amount/1000,prior ? 'Already imported' : preview ? 'Ready' : 'Imported']);
+        [month,reference,item,amount/1000,prior ? 'Already imported' : preview ? 'Ready' : 'Imported',scheme]);
     });
+  }
+
+  function receiveStock(db,data,staff) {
+    const month=monthValue(data.month);
+    if (month>stamp().slice(0,7)) fail('Stock cannot be received for a future month.');
+    const reference=field(data.reference,'Delivery reference',80).toUpperCase();
+    const scheme=stockScheme(data.scheme);
+    const amounts={};
+    for (const item of Object.keys(schemeRates[scheme])) {
+      const value=data.amounts?.[item];
+      if (value==null || value==='') continue;
+      const grams=quantity(value);
+      if (grams<0) fail('Received quantities must be positive.');
+      if (grams) amounts[item]=grams;
+    }
+    if (!Object.keys(amounts).length) fail('Enter at least one positive quantity.');
+    return applyReceipts(db,[{month,reference,scheme,amounts}],staff,false);
+  }
+
+  function allocateStock(db,data,staff) {
+    const scheme=stockScheme(data.scheme);
+    const item=stockItem(data.item);
+    const grams=quantity(data.kg);
+    const reference=field(data.reference,'Transfer reference',80).toUpperCase();
+    const prior=db.ledger.find(row=>row.kind==='Allocated' && row.reference===reference);
+    if (prior) {
+      if (prior.item===item && prior.scheme===scheme && prior.grams===grams) return;
+      fail('That transfer reference already exists.');
+    }
+    if (!item || grams<=0 || grams>balances(db,'Unassigned')[item]) fail('Enter a positive quantity within unassigned stock.');
+    const month=stamp().slice(0,7);
+    move(db,item,-grams,month,'Allocated out',reference,staff.id);
+    move(db,item,grams,month,'Allocated',reference,staff.id,scheme);
   }
 
   function requireStaff(db,adminOnly = false) {
@@ -478,7 +566,7 @@
   }
 
   const staffInfo = ({password,...staff}) => staff;
-  const adminPaths = new Set(['staff','holders/save','sales/reverse','stock/adjust','stock/import','holders/monthly']);
+  const adminPaths = new Set(['staff','holders/save','sales/reverse','stock/adjust','stock/import','holders/monthly','stock/receipt','stock/allocate']);
 
   async function request(path,data) {
     const url = new URL(path,'https://demo.invalid/');
@@ -508,7 +596,7 @@
       const preview = url.searchParams.get('preview') === '1';
       const apply = (current) => {
         requireStaff(current,true);
-        return applyRegister(current,register,period,preview);
+        return applyRegister(current,register,period,preview,url.searchParams.get('mode') || 'workbook');
       };
       return preview ? apply(read()) : mutate(apply);
     }
@@ -524,13 +612,16 @@
         const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
         data = {...data,password:salt + ':' + await passwordDigest(data.password, salt)};
       }
-      const handlers = {'holders/save':saveHolder,sales:issue,'sales/reverse':reverse,'stock/adjust':adjust,staff:saveStaff};
+      const handlers = {'holders/save':saveHolder,sales:issue,'sales/reverse':reverse,'stock/adjust':adjust,'stock/receipt':receiveStock,'stock/allocate':allocateStock,staff:saveStaff};
       if (!handlers[action]) fail('Action is unavailable.',404);
       return mutate((current) => ({id:handlers[action](current,data,requireStaff(current,adminPaths.has(action))),ok:true}));
     }
     if (action === 'session') return {staff:staffInfo(staff),today,items,month:shop ? db.month : today.slice(0,7)};
-    if (action === 'dashboard') return {stock:balances(db),count:db.holders.length,recent:sales(db,'day',today).slice(0,10)};
-    if (action === 'holder') return {holder:profile(db,findHolder(db,url.searchParams.get('key')),monthValue(month)),stock:balances(db)};
+    if (action === 'dashboard') return {stock:balances(db),stockByScheme:stockBalances(db),count:db.holders.length,recent:sales(db,'day',today).slice(0,10)};
+    if (action === 'holder') {
+      const holder=profile(db,findHolder(db,url.searchParams.get('key')),monthValue(month));
+      return {holder,stock:balances(db,holder.scheme)};
+    }
     if (action === 'holders') {
       const term = (url.searchParams.get('q') || '').trim().toLowerCase();
       return {rows:db.holders.filter((row) => [row.id,row.rc,row.name,row.mobile,row.family].some((value) =>
@@ -538,7 +629,7 @@
         .map(row=>({...row,familyCoverage:familyCoverage(row)}))};
     }
     if (action === 'reports') return {columns:salesColumns,daily:sales(db,'day',day),monthly:sales(db,'salesMonth',month),summary:summary(db,month)};
-    if (action === 'ledger') return {columns:ledgerColumns,rows:ledgerRows(db)};
+    if (action === 'ledger') return {columns:ledgerColumns,rows:ledgerRows(db),stockByScheme:stockBalances(db)};
     if (action === 'staff') return {rows:db.staff.map(staffInfo)};
     fail('Page is unavailable.',404);
   }
@@ -567,8 +658,8 @@
     }
     if (kind === 'template') {
       const currentMonth = stamp().slice(0,7);
-      add('Monthly Stock',receiptColumns,items.map((item,index) =>
-        [currentMonth,'DEMO-RECEIPT-' + currentMonth,item,[150,200,60,25][index]]));
+      add('Monthly Stock',receiptColumns,['PHH','AAY'].flatMap(scheme=>Object.keys(schemeRates[scheme]).map(item=>
+        [currentMonth,'RECEIPT-'+currentMonth+'-01',item,null,scheme])));
       return library.writeFile(workbook,'Monthly_Stock_Template.xlsx');
     }
     if (kind === 'daily' || kind === 'monthly') {
@@ -576,7 +667,7 @@
       add(daily?'Daily Sales':'Monthly Sales',salesColumns,sales(db,daily?'day':'salesMonth',daily?day:month));
       return library.writeFile(workbook,(daily?'Daily_Sales_':'Monthly_Sales_')+(daily?day:month)+'.xlsx');
     }
-    add('Stock Balance',['Item','Available kg'],Object.entries(balances(db)).map(([item,value]) => [item,value/1000]));
+    add('Stock Balance',['Scheme','Item','Available kg'],Object.entries(stockBalances(db)).flatMap(([scheme,stock])=>Object.entries(stock).map(([item,g])=>[scheme,item,g/1000])));
     add('All Sales',salesColumns,sales(db,'day',''));
     add('Daily Sales',salesColumns,sales(db,'day',day));
     add('Monthly Sales',salesColumns,sales(db,'salesMonth',month));

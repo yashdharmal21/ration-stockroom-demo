@@ -27,7 +27,7 @@ function database() {
   const data = {
     month,ledger:[],imports:[],visits:[],staff:[makeStaff('admin','admin'),makeStaff('operator','operator')],
     holders:[{id:'RC-TEST',rc:'999999999999',token:'synthetic-token',name:'Test household',mobile:'',
-      family:'Test Member',units:2,kyc:false,allotments:{[month]:items,[previousMonth]:items}}],
+      family:'Test Member',units:2,scheme:'PHH',schemes:{[previousMonth]:'PHH'},kyc:false,allotments:{[month]:items,[previousMonth]:items}}],
   };
   sqlite.prepare('INSERT INTO register_state(id,payload) VALUES(1,?)').run(gzipSync(JSON.stringify(data)));
   const db = {
@@ -74,14 +74,20 @@ test('Excel import, issuing stock and reporting in the hosted Worker',async()=>{
   }
   const admin=await login('admin');
   const operator=await login('operator');
-  const receipt=excelFile([['Month','Delivery Reference','Item','Received kg'],
-    [month,'QA-RECEIPT','Rice',20],[month,'QA-RECEIPT','Jowar',10]]);
+  const receipt=excelFile([['Month','Delivery Reference','Item','Received kg','Scheme'],
+    [month,'QA-RECEIPT','Rice',20,'PHH'],[month,'QA-RECEIPT','Jwar',10,'PHH']]);
   assert.equal((await call('stock/import',operator,receipt)).status,403);
   assert.equal((await ok(await call('stock/import?preview=1',admin,receipt))).rows[0][4],'Ready');
   assert.equal((await ok(await call('dashboard',operator))).stock.Rice,0);
   await ok(await call('stock/import',admin,receipt));
   assert.equal((await ok(await call('stock/import',admin,receipt))).rows[0][4],'Already imported');
-  assert.equal((await ok(await call('dashboard',operator))).stock.Rice,20000);
+  const opening=await ok(await call('dashboard',operator));
+  assert.equal(opening.stockByScheme.PHH.Rice,20000);
+  assert.equal(opening.stockByScheme.AAY.Rice,0);
+  const manual={scheme:'AAY',month,reference:'QA-ANTYODAYA',amounts:{Rice:50,Jowar:35,Sugar:2}};
+  assert.equal((await call('stock/receipt',operator,manual)).status,403);
+  await ok(await call('stock/receipt',admin,manual));
+  assert.equal((await ok(await call('stock/receipt',admin,manual))).rows[0][4],'Already imported');
   const register=excelFile([['RC Id','Units','Rice','Jowar'],['999999999999',3,5,5]]);
   assert.equal((await ok(await call('holders/monthly?preview=1',admin,register))).count,1);
   await ok(await call('holders/monthly',admin,register));
@@ -97,11 +103,14 @@ test('Excel import, issuing stock and reporting in the hosted Worker',async()=>{
   assert.equal((await call('sales',operator,tooMuch)).status,400);
   await ok(await call('sales',operator,sale));
   const card=(await ok(await call(lookup,admin))).holder;
+  assert.equal(card.scheme,'PHH');
   assert.equal(card.units,3);
   assert.deepEqual(card.familyCoverage,coverage);
   assert.equal(card.issued.Rice,1000);
   assert.equal(card.issued.Jowar,0);
-  assert.equal((await ok(await call('dashboard',admin))).stock.Rice,19000);
+  const reduced=await ok(await call('dashboard',admin));
+  assert.equal(reduced.stockByScheme.PHH.Rice,19000);
+  assert.equal(reduced.stockByScheme.AAY.Rice,50000);
   const visit=(await ok(await call('reports?month='+month,admin))).monthly;
   const rice=visit.find(row=>row[6]==='Rice');
   assert.equal(rice[9],'operator');
@@ -124,5 +133,16 @@ test('Excel import, issuing stock and reporting in the hosted Worker',async()=>{
   assert.equal(exported.status,200);
   assert.ok(XLSX.read(await exported.arrayBuffer()).SheetNames.includes('All Sales'));
   await ok(await call('sales/reverse',admin,{id:sale.request_id,reason:'Verification'}));
-  assert.equal((await ok(await call('dashboard',operator))).stock.Rice,20000);
+  assert.equal((await ok(await call('dashboard',operator))).stockByScheme.PHH.Rice,20000);
+  const monthly=excelFile([['RC Id','Scheme','Units','Sugar'],['999999999999','AAY',3,0]]);
+  await ok(await call('holders/monthly?mode=rates',admin,monthly));
+  const aay=await ok(await call('holder?key=RC-TEST',admin));
+  assert.equal(aay.holder.scheme,'AAY');
+  assert.equal(aay.holder.allotted.Rice,20000);
+  assert.equal(aay.holder.allotted.Jowar,15000);
+  assert.equal(aay.holder.allotted.Sugar,0);
+  assert.equal(aay.stock.Rice,50000);
+  const earlier=await ok(await call(lookup,admin));
+  assert.equal(earlier.holder.scheme,'PHH');
+  assert.equal(earlier.stock.Rice,20000);
 });

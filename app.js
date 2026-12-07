@@ -151,8 +151,19 @@ async function navigate(page) {
   }
 }
 
-function cards(stock) {
-  return '<div class="cards">' + state.items.map((item) =>
+const schemeItems={PHH:['Rice','Jowar'],AAY:['Rice','Jowar','Sugar']};
+const schemeName=(scheme)=>({PHH:'PHH',AAY:'Antyodaya (AAY)',Other:'Other scheme',Unassigned:'Unassigned'})[scheme] || 'Unassigned';
+const schemeOptions=(selected='',extra=[])=>['PHH','AAY',...extra].map(scheme=>
+  '<option value="'+scheme+'"'+(selected===scheme?' selected':'')+'>'+schemeName(scheme)+'</option>').join('');
+
+function stockSections(balances) {
+  return Object.entries(balances).filter(([scheme,stock])=>scheme!=='Unassigned' || Object.values(stock).some(Boolean))
+    .map(([scheme,stock])=>'<section class="panel"><h2>'+schemeName(scheme)+' stock</h2>'+
+      cards(stock,[...new Set([...(schemeItems[scheme] || []),...state.items.filter(item=>stock[item])])])+'</section>').join('');
+}
+
+function cards(stock,items=state.items) {
+  return '<div class="cards">' + items.map((item) =>
     '<article class="tile"><h3>' + esc(item) + '</h3><strong>' + kg(stock[item]) +
     ' <small>kg available</small></strong></article>').join('') + '</div>';
 }
@@ -161,7 +172,7 @@ async function overview(version) {
   const result = await api('dashboard');
   if (state.view !== version) return;
   content.innerHTML = heading('Stock overview', 'Warehouse balances and today’s distribution.',
-    '<button class="primary" id="overview-issue">Issue ration</button>') + cards(result.stock) +
+    '<button class="primary" id="overview-issue">Issue ration</button>') + (result.stockByScheme ? stockSections(result.stockByScheme) : cards(result.stock)) +
     '<section class="panel"><div class="section-head"><h2>Recent distribution</h2><span class="muted">' +
     number.format(result.count) + ' cardholders</span></div>' +
     sheet(['Cardholder', 'Item', 'Issued kg', 'Outcome', 'Sold by'],
@@ -189,11 +200,11 @@ function holders(version) {
     const status=$('#name-filter').value;
     const visible=rows.filter(({familyCoverage:c})=>!status ||
       (status==='complete' ? !c.missing && !c.extra : c[status]>0));
-    $('#holder-sheet').innerHTML = sheet(['Cardholder ID','Name','RC number','Registered members','Names on file','Mobile','KYC','Record'],
-      visible.map((row) => [row.id,row.name,row.rc,row.familyCoverage.registered,
+    $('#holder-sheet').innerHTML = sheet(['Cardholder ID','Name','RC number','Scheme','Registered members','Names on file','Mobile','KYC','Record'],
+      visible.map((row) => [row.id,row.name,row.rc,schemeName(row.scheme),row.familyCoverage.registered,
         familyStatus(row.familyCoverage),row.mobile || '—',
         pill(row.kyc ? 'Done' : 'Pending', !row.kyc),
-        '<button data-open="' + esc(row.id) + '">Open</button>']), {html:[6,7]});
+        '<button data-open="' + esc(row.id) + '">Open</button>']), {html:[7,8]});
   };
   bind('#holder-filter', 'input', () => {
     clearTimeout(delay);
@@ -218,14 +229,18 @@ function importRegister() {
   showModal('Import current register', '<p>Choose the allocation month. The app reads only that month’s commodity columns.</p>' +
     '<form id="register-import"><label>Register workbook<input type="file" name="file" accept=".xlsx" required></label>' +
     '<label>Allotment month<input type="month" name="month" required value="' + esc(state.month) + '"></label>' +
+    '<label>Import method<select name="mode"><option value="workbook">Use workbook allotments</option>' +
+    '<option value="rates">Calculate from scheme rates and keep sugar eligibility</option>' +
+    '<option value="classify">Update schemes only</option></select></label>' +
     '<p class="form-error" role="alert"></p><button class="primary">Preview</button></form>');
   const form = $('#register-import');
   form.addEventListener('submit', formAction(form, async (data) => {
-    const endpoint = 'holders/monthly?' + query({month:data.get('month')});
+    const endpoint = 'holders/monthly?' + query({month:data.get('month'),mode:data.get('mode')});
     const file = data.get('file');
     const result = await api(endpoint + '&preview=1',file);
     showModal('Review register', '<p>' + esc(result.count) + ' cards · ' + esc(result.added) + ' new · ' +
-      esc(result.month) + '</p><p>Items: ' + esc(result.items.join(', ') || 'None') + '</p>' +
+      esc(result.month) + '</p><p>PHH '+esc(result.schemes?.PHH || 0)+' · Antyodaya '+esc(result.schemes?.AAY || 0)+
+      ' · Other '+esc(result.schemes?.Other || 0)+'</p><p>Items: ' + esc(result.items.join(', ') || 'None') + '</p>' +
       '<form id="register-apply"><p class="form-error" role="alert"></p><button class="primary">Apply import</button></form>');
     const apply = $('#register-apply');
     apply.addEventListener('submit', formAction(apply, async () => {
@@ -245,7 +260,8 @@ function editHolder(card) {
   ].map(([key,label,value,required]) => '<label>' + label + '<input name="' + key + '" value="' +
     esc(value) + '"' + (required ? ' required' : '') + '></label>').join('');
   showModal(card ? 'Edit cardholder' : 'Add cardholder', '<form id="edit-holder"><div class="field-grid">' + inputs +
-    '</div><label>Family members, one name per line<textarea name="family">' + esc(row.family) +
+    '</div><label>Ration scheme<select name="scheme">'+schemeOptions(row.scheme || 'Unassigned',['Other','Unassigned'])+
+    '</select></label><label>Family members, one name per line<textarea name="family">' + esc(row.family) +
     '</textarea></label><label class="inline"><input name="kyc" type="checkbox"' + (row.kyc ? ' checked' : '') +
     '> KYC done</label><h3>Allotment for ' + esc(state.month) + '</h3><div class="field-grid">' +
     state.items.map((item) => '<label>' + item + ' (kg)<input name="' + item +
@@ -254,7 +270,7 @@ function editHolder(card) {
   const form = $('#edit-holder');
   form.addEventListener('submit', formAction(form, async (data) => {
     const result = await api('holders/save', {id:row.id, name:data.get('name'), rc:data.get('rc'),
-      mobile:data.get('mobile'), family:data.get('family'), kyc:data.has('kyc'), month:state.month,
+      mobile:data.get('mobile'), scheme:data.get('scheme'), family:data.get('family'), kyc:data.has('kyc'), month:state.month,
       allotted:Object.fromEntries(state.items.map((item) => [item,data.get(item)]))});
     state.key = result.id;
     modal.close();
@@ -296,7 +312,7 @@ async function issuePage(version) {
   state.key = card.id;
   $('#lookup input[name=key]').value = card.id;
   $('#issue-detail').innerHTML = '<section class="panel"><div class="section-head"><div><h2>' + esc(card.name) +
-    '</h2><p>' + esc(card.id) + ' · ' + esc(card.rc) + (card.mobile ? ' · ' + esc(card.mobile) : '') +
+    '</h2><p>' + esc(card.id) + ' · ' + esc(card.rc) + ' · ' + esc(schemeName(card.scheme)) + (card.mobile ? ' · ' + esc(card.mobile) : '') +
     '</p></div><div class="actions">' + pill(card.kyc ? 'KYC done' : 'KYC pending', !card.kyc) +
     '<button id="show-qr">Show QR</button>' + (admin() ? '<button id="modify-holder">Edit details and allotment</button>' : '') +
     '</div></div>' + memberDetails(card.familyCoverage) +
@@ -421,10 +437,38 @@ async function stock(version) {
   if (state.view !== version) return;
   content.innerHTML = heading('Stock ledger', 'Review stock received, issued and adjusted in kilograms.',
     admin() ? '<button class="primary" id="import-stock">Import monthly Excel</button>' : '') +
+    (result.stockByScheme ? stockSections(result.stockByScheme) : '') +
+    (admin() ? '<div class="scheme-receipts">'+Object.keys(schemeItems).map(receiveForm).join('')+'</div>' : '') +
     '<section class="panel"><div class="section-head"><h2>Stock movements</h2>' +
     (admin() ? '<div class="actions"><button id="download-template">Download template</button>' +
-      '<button id="adjust-stock">Adjust stock</button></div>' : '') +
+      '<button id="adjust-stock">Adjust stock</button>'+
+      (Object.values(result.stockByScheme?.Unassigned || {}).some((grams)=>grams>0)?
+        '<button id="allocate-stock">Assign older stock</button>':'')+'</div>' : '') +
     '</div>' + sheet(result.columns,result.rows) + '</section>';
+  document.querySelectorAll('[data-receive]').forEach(form=>form.addEventListener('submit',formAction(form,async data=>{
+    const scheme=form.dataset.receive;
+    const result=await api('stock/receipt',{
+      scheme,month:data.get('month'),reference:data.get('reference'),
+      amounts:Object.fromEntries(schemeItems[scheme].map(item=>[item,data.get(item)])),
+    });
+    toast(result.rows?.some(row=>row[4]==='Already imported')?'This receipt was already recorded.':'Stock receipt recorded.');
+    await navigate('stock');
+  })));
+  bind('#allocate-stock','click',()=>{
+    showModal('Assign older stock','<p>Move stock from Unassigned into a scheme without creating a second receipt.</p>'+
+      '<form id="allocate"><label>Send to<select name="scheme">'+schemeOptions()+'</select></label>'+
+      '<label>Item<select name="item">'+state.items.map(item=>'<option>'+item+'</option>').join('')+'</select></label>'+
+      '<label>Quantity (kg)<input name="kg" type="number" min=".001" step=".001" required></label>'+
+      '<label>Transfer reference<input name="reference" type="text" maxlength="80" required></label>'+
+      '<p class="form-error" role="alert"></p><button class="primary">Assign stock</button></form>');
+    const form=$('#allocate');
+    form.addEventListener('submit',formAction(form,async data=>{
+      await api('stock/allocate',Object.fromEntries(data));
+      modal.close();
+      toast('Stock assigned.');
+      await navigate('stock');
+    }));
+  });
   bind('#download-template', 'click', () => exportFile('template'));
   bind('#import-stock', 'click', () => {
     showModal('Import monthly stock', '<p>Upload the completed monthly template. Each delivery needs a reference.</p>' +
@@ -436,7 +480,7 @@ async function stock(version) {
       if (!file?.size) throw new Error('Choose a stock workbook.');
       const result = await api('stock/import?preview=1', file, true);
       showModal('Review monthly stock receipt',
-        sheet(['Month','Reference','Item','Received kg','Status'], result.rows) +
+        sheet(['Month','Reference','Item','Received kg','Status','Scheme'], result.rows) +
         '<form id="apply-import"><p class="form-error" role="alert"></p><button class="primary">Apply stock receipt</button></form>');
       const apply = $('#apply-import');
       apply.addEventListener('submit', formAction(apply, async () => {
@@ -448,7 +492,7 @@ async function stock(version) {
     }));
   });
   bind('#adjust-stock', 'click', () => {
-    showModal('Adjust stock', '<form id="adjust"><label>Item<select name="item">' +
+    showModal('Adjust stock', '<form id="adjust"><label>Scheme<select name="scheme">'+schemeOptions('', ['Unassigned'])+'</select></label><label>Item<select name="item">' +
       state.items.map((item) => '<option>' + item + '</option>').join('') +
       '</select></label><label>Adjustment in kg<input name="kg" type="number" step=".001" required></label>' +
       '<p>Use a negative quantity to reduce warehouse stock.</p><label>Reason<textarea name="reason" required></textarea></label>' +
@@ -461,6 +505,18 @@ async function stock(version) {
       await navigate('stock');
     }));
   });
+}
+
+function receiveForm(scheme) {
+  const items=schemeItems[scheme];
+  const labels=items.map(item=>'<label>'+item+' (kg)<input name="'+item+'" inputmode="decimal" type="number" min="0" step=".001"></label>').join('');
+  const rules=scheme==='PHH'?'Allowance per person: 3 kg rice and 2 kg jowar.':
+    'Allowance per card: 20 kg rice and 15 kg jowar. Eligible cards get 1 kg sugar.';
+  return '<section class="panel"><h2>'+schemeName(scheme)+' monthly receipt</h2><p>'+rules+
+    '</p><form data-receive="'+scheme+'" class="receipt-form"><div class="field-grid">'+
+    '<label>Stock month<input name="month" type="month" value="'+esc(state.month)+'" required></label>'+
+    '<label>Delivery reference<input name="reference" type="text" maxlength="80" required></label>'+
+    labels+'</div><p class="form-error" role="alert"></p><div class="actions"><button class="primary">Record '+schemeName(scheme)+' receipt</button></div></form></section>';
 }
 
 function salesDownload(kind,filters) {
@@ -482,7 +538,7 @@ async function updateReports(version) {
   const columns = [...result.columns, ...(admin() ? ['Action'] : [])];
   const cells = (rows) => rows.map((row) => [...row, ...(admin() ? [row[12] === 'No' ?
     '<button data-reverse="' + esc(row[2]) + '">Reverse visit</button>' : '—'] : [])]);
-  const options = {html:admin() ? [16] : []};
+  const options = {html:admin() ? [result.columns.length] : []};
   const markup = '<section class="panel"><div class="section-head"><h2>Daily sales</h2><span class="muted">' +
     esc(state.day) + '</span>' + salesDownload('daily',filters) + '</div>' + sheet(columns,cells(result.daily),options) + '</section>' +
     '<section class="panel"><div class="section-head"><h2>Monthly sales</h2><span class="muted">' + esc(state.month) +
