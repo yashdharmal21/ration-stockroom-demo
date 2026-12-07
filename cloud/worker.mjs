@@ -12,6 +12,7 @@ const headers = {
   'Permissions-Policy':'camera=(self),microphone=(),geolocation=()',
   'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; media-src 'self' blob:",
 };
+const importDigest = '445c1c0eb742c5be5622b36e57628662ae90e7a801b87587c10062fc80986417';
 const staffInfo = ({password,...staff}) => staff;
 const admins = new Set(['staff','holders/save','sales/reverse','stock/adjust','stock/import','holders/monthly','workbook']);
 const epoch = () => Math.floor(Date.now()/1000);
@@ -148,10 +149,29 @@ function workbook(shared,day,month,kind) {
   });
 }
 
+async function importRegister(request,db,url) {
+  if (request.headers.get('Origin')!==url.origin || request.headers.get('X-Stockroom')!=='1') fail('Not found.',404);
+  if (await db.prepare('SELECT id FROM register_state WHERE id=1').first()) fail('Not found.',404);
+  const incoming=await data(request,2_000_000);
+  if (typeof incoming.key!=='string' || incoming.key.length>100 ||
+      !equalHash(await digest(incoming.key),importDigest)) fail('Invalid migration file.',403);
+  const register=incoming.register;
+  if (register?.format!=='ration-stockroom-shop-v1' || !Array.isArray(register.holders) || !register.holders.length ||
+      !Array.isArray(register.staff) || !register.staff.some(s=>s.active && s.role==='admin') ||
+      !Array.isArray(register.ledger) || !Array.isArray(register.imports) || !Array.isArray(register.visits)) fail('Invalid migration file.');
+  monthValue(register.month);
+  const stream=new Blob([JSON.stringify(register)]).stream().pipeThrough(new CompressionStream('gzip'));
+  const payload=await new Response(stream).arrayBuffer();
+  const inserted=await db.prepare('INSERT OR IGNORE INTO register_state (id,payload) VALUES (1,?)').bind(payload).run();
+  if (inserted.meta.changes!==1) fail('Not found.',404);
+  return json({households:register.holders.length},201);
+}
+
 async function api(request,env,url) {
   const route=url.pathname.slice(5);
   const db=env.DB.withSession('first-primary');
   if (route==='health' && request.method==='GET') return json({ok:true});
+  if (route==='initialize' && request.method==='POST') return importRegister(request,db,url);
   if (request.method==='POST' && (request.headers.get('X-Stockroom')!=='1' ||
       (request.headers.has('Origin') && request.headers.get('Origin')!==url.origin))) fail('Open the stockroom website to perform this action.',403);
   const {value:shared}=await state(db);
@@ -210,6 +230,10 @@ export default {
       const url=new URL(request.url);
       if (url.pathname.startsWith('/api/')) return await api(request,env,url);
       if (!['GET','HEAD'].includes(request.method)) return json({error:'Method not allowed.'},405);
+      if (url.pathname.startsWith('/initialize') &&
+          await env.DB.withSession('first-primary').prepare('SELECT id FROM register_state WHERE id=1').first()) {
+        return json({error:'Not found.'},404);
+      }
       const asset=await env.ASSETS.fetch(request);
       const combined=new Headers(asset.headers);
       for (const [name,value] of Object.entries(headers)) combined.set(name,value);

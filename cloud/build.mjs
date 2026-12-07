@@ -29,6 +29,9 @@ for (const path of ['app.js','app.css','qr-scanner.js','qrcode.js','jsQR-LICENSE
   await copyFile(new URL(path,root),new URL(path,assets));
 }
 await copyFile(new URL('online.js',import.meta.url),new URL('online.js',assets));
+for (const path of ['initialize.html','initialize.js']) {
+  await copyFile(new URL(path,import.meta.url),new URL(path,assets));
+}
 let page = await readFile(new URL('index.html',root),'utf8');
 page = page.replace('connect-src \'none\'','connect-src \'self\'')
   .replace('    <section class="login-intro">','    <section class="login-intro" hidden>')
