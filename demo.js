@@ -5,6 +5,8 @@
   const storeKey = 'ration-stockroom-demo-data-v1';
   const sessionKey = 'ration-stockroom-demo-staff-v1';
   const demoPassword = 'RationDemo-2026!';
+  const demoCount = 358;
+  const rosterVersion = 2;
   const salesColumns = ['Day (IST)', 'Allotment month', 'Transaction', 'Cardholder ID', 'Cardholder', 'RC number',
     'Item', 'Issued kg', 'Outcome', 'Sold by ID', 'Sold by', 'Time (IST)', 'Reversed', 'Reversed by',
     'Correction reason', 'Reversed at (IST)'];
@@ -47,22 +49,26 @@
 
   const emptyAmounts = () => Object.fromEntries(items.map((item) => [item, 0]));
 
+  function demoHolder(number, month) {
+    const size = 2 + number % 5;
+    const name = 'User ' + number;
+    return {
+      id:'RC-DEMO-' + String(number).padStart(3, '0'),
+      rc:'DEMO-MH-' + String(number).padStart(4, '0'),
+      name,mobile:'',
+      family:[name, ...Array.from({length:size - 1}, (_, index) => 'Demo member ' + (index + 2))].join('\n'),
+      kyc:number % 4 !== 0,
+      allotments:{[month]:{Wheat:size * 2000,Rice:size * 3000,Jowar:5000,Sugar:1000}},
+    };
+  }
+
   function seed() {
     const month = stamp().slice(0, 7);
     const staff = [{id:'admin',name:'Demo Admin',role:'admin'}, ...[1,2,3].map((index) =>
       ({id:'operator' + index,name:'Demo Operator ' + index,role:'operator'}))]
       .map((record) => ({...record,active:true,password:demoPassword}));
-    const names = ['Aarav','Aditi','Anaya','Arjun','Isha','Kabir','Meera','Neel','Riya','Vihaan'];
-    const groups = ['Demo','Sample','Example','Practice','Training'];
-    const holders = Array.from({length:50}, (_, index) => {
-      const size = 2 + (index + 1) % 5;
-      const name = names[index % names.length] + ' ' + groups[Math.floor(index / names.length)];
-      return {id:'RC-DEMO-' + String(index + 1).padStart(3, '0'),rc:'DEMO-MH-' + String(index + 1).padStart(4, '0'),
-        name,mobile:'',family:[name, ...Array.from({length:size - 1}, (_, i) => 'Demo member ' + (i + 2))].join('\n'),
-        kyc:(index + 1) % 4 !== 0,
-        allotments:{[month]:{Wheat:size * 2000,Rice:size * 3000,Jowar:5000,Sugar:1000}}};
-    });
-    const db = {staff,holders,ledger:[],visits:[],imports:[]};
+    const holders = Array.from({length:demoCount}, (_, index) => demoHolder(index + 1, month));
+    const db = {rosterVersion,staff,holders,ledger:[],visits:[],imports:[]};
     for (const [index,item] of items.entries()) {
       move(db,item,[600000,850000,300000,100000][index],month,'Opening','Demo opening stock','admin');
     }
@@ -76,11 +82,47 @@
     return db;
   }
 
+  function updateDemoRoster(db) {
+    const month = stamp().slice(0, 7);
+    const byId = new Map(db.holders.map((holder) => [holder.id, holder]));
+    const rcNumbers = new Set(db.holders.map((holder) => holder.rc));
+    const renamed = new Map();
+    for (let number = 1; number <= demoCount; number++) {
+      const placeholder = demoHolder(number, month);
+      const holder = byId.get(placeholder.id);
+      if (!holder) {
+        if (rcNumbers.has(placeholder.rc)) {
+          do {
+            placeholder.rc = 'DEMO-ALT-' + crypto.randomUUID().slice(0, 8).toUpperCase();
+          } while (rcNumbers.has(placeholder.rc));
+        }
+        rcNumbers.add(placeholder.rc);
+        db.holders.push(placeholder);
+        continue;
+      }
+      const oldName = holder.name;
+      holder.name = placeholder.name;
+      renamed.set(holder.id, {oldName, name:placeholder.name});
+      const family = holder.family.split('\n');
+      if (family[0] === oldName) {
+        family[0] = placeholder.name;
+        holder.family = family.join('\n');
+      }
+    }
+    for (const visit of db.visits) {
+      const rename = renamed.get(visit.holder);
+      if (rename && visit.name === rename.oldName) visit.name = rename.name;
+    }
+    db.rosterVersion = rosterVersion;
+  }
+
   function read() {
     const stored = localStorage.getItem(storeKey);
-    if (stored) return JSON.parse(stored);
-    const db = seed();
-    save(db);
+    const db = stored ? JSON.parse(stored) : seed();
+    if (!stored || db.rosterVersion !== rosterVersion) {
+      if (stored) updateDemoRoster(db);
+      save(db);
+    }
     return db;
   }
 
@@ -341,7 +383,7 @@
     if (action === 'holders') {
       const term = (url.searchParams.get('q') || '').trim().toLowerCase();
       return {rows:db.holders.filter((row) => [row.id,row.rc,row.name,row.mobile].some((value) =>
-        value.toLowerCase().includes(term))).sort((a,b) => a.name.localeCompare(b.name)).slice(0,100)};
+        value.toLowerCase().includes(term))).sort((a,b) => a.name.localeCompare(b.name,undefined,{numeric:true}))};
     }
     if (action === 'reports') return {columns:salesColumns,daily:sales(db,'day',day),monthly:sales(db,'month',month),summary:summary(db,month)};
     if (action === 'ledger') return {columns:ledgerColumns,rows:ledgerRows(db)};
