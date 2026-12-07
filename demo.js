@@ -2,8 +2,11 @@
 
 (() => {
   const items = ['Wheat', 'Rice', 'Jowar', 'Sugar'];
-  const storeKey = 'ration-stockroom-demo-data-v1';
-  const sessionKey = 'ration-stockroom-demo-staff-v1';
+  const mode = new URLSearchParams(location.search);
+  const shopKey = 'ration-stockroom-shop-data-v1';
+  const shop = !mode.has('demo') && (mode.has('shop') || localStorage.getItem(shopKey) !== null);
+  const storeKey = shop ? shopKey : 'ration-stockroom-demo-data-v1';
+  const sessionKey = shop ? 'ration-stockroom-shop-staff-v1' : 'ration-stockroom-demo-staff-v1';
   const demoPassword = 'RationDemo-2026!';
   const demoCount = 358;
   const rosterVersion = 2;
@@ -116,8 +119,52 @@
     db.rosterVersion = rosterVersion;
   }
 
+  const hex = (buffer) => Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2,'0')).join('');
+  async function passwordDigest(password, salt) {
+    const bytes = Uint8Array.from(salt.match(/../g), (byte) => parseInt(byte, 16));
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+    return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:bytes,iterations:600000}, key, 256));
+  }
+
+  async function install(file) {
+    if (!shop || localStorage.getItem(storeKey)) fail('This browser already has a shop register.');
+    if (!file || file.size > 2_000_000) fail('Choose the shop setup file under 2 MB.');
+    let db;
+    try {
+      db = JSON.parse(await file.text());
+    } catch {
+      fail('Choose the Ration Stockroom shop setup file.');
+    }
+    if (db.format !== 'ration-stockroom-shop-v1' || !Array.isArray(db.holders) || !db.holders.length ||
+        !Array.isArray(db.staff) || !db.staff.some((row) => row.active && row.role === 'admin') ||
+        !Array.isArray(db.ledger) || !Array.isArray(db.visits) || !Array.isArray(db.imports) ||
+        !/^\d{4}-(0[1-9]|1[0-2])$/.test(db.month)) fail('This file is not a shop setup.');
+    const rcNumbers = new Set();
+    const holderIds = new Set();
+    for (const card of db.holders) {
+      if (!/^[0-9]{12}$/.test(card.rc) || !/^RC-[A-Z0-9]+$/.test(card.id) || rcNumbers.has(card.rc) ||
+          holderIds.has(card.id) || typeof card.name !== 'string' || typeof card.family !== 'string' ||
+          !card.allotments || !Object.values(card.allotments).every((allotment) =>
+            items.every((item) => Number.isSafeInteger(allotment[item]) && allotment[item] >= 0))) {
+        fail('The setup file contains an invalid or duplicate ration card.');
+      }
+      rcNumbers.add(card.rc);
+      holderIds.add(card.id);
+    }
+    if (!db.staff.every((row) => /^[a-z0-9][a-z0-9_-]*$/.test(row.id) &&
+          ['admin','operator'].includes(row.role) && /^[0-9a-f]{32}:[0-9a-f]{64}$/.test(row.password))) {
+      fail('The setup file contains an invalid staff account.');
+    }
+    save(db);
+    return db.holders.length;
+  }
+
   function read() {
     const stored = localStorage.getItem(storeKey);
+    if (shop) {
+      if (!stored) fail('Load your shop register to continue.', 401);
+      return JSON.parse(stored);
+    }
     const db = stored ? JSON.parse(stored) : seed();
     if (!stored || db.rosterVersion !== rosterVersion) {
       if (stored) updateDemoRoster(db);
@@ -141,8 +188,9 @@
   }
 
   function findHolder(db, key) {
-    const value = String(key ?? '').trim().replace(/^STOCKROOM:/, '').toUpperCase();
-    const holder = db.holders.find((row) => row.id === value || row.rc === value);
+    const lookup = String(key ?? '').trim().replace(/^STOCKROOM:/, '');
+    const value = lookup.toUpperCase();
+    const holder = db.holders.find((row) => row.id === value || row.rc === value || row.token === lookup);
     if (!holder) fail('Cardholder or QR code could not be found.', 404);
     return holder;
   }
@@ -245,7 +293,7 @@
     if (!/^[a-z0-9][a-z0-9_-]*$/.test(id)) fail('Use letters, digits, dashes or underscores for the staff ID.');
     const staff = db.staff.find((row) => row.id === id);
     const password = data.password || staff?.password;
-    if (typeof password !== 'string' || password.length < 12 || password.length > 256) fail('Use a demo password with 12 to 256 characters.');
+    if (!password || (!shop && (password.length < 12 || password.length > 256))) fail('Use a password with 12 to 256 characters.');
     if (!['admin','operator'].includes(data.role)) fail('Choose a staff role.');
     if (id === admin.id && (!data.active || data.role !== 'admin')) fail('You cannot remove your own admin access.');
     const values = {id,name:field(data.name,'Staff name'),role:data.role,active:data.active === true,password};
@@ -285,6 +333,75 @@
   function excel() {
     if (!window.XLSX) fail('The Excel reader could not load. Reload the demo and try again.');
     return window.XLSX;
+  }
+
+  async function parseRegister(file, month) {
+    if (!file || file.size > 2_000_000 || !/\.xlsx$/i.test(file.name)) fail('Choose an .xlsx workbook under 2 MB.');
+    const parser = excel();
+    let workbook;
+    try {
+      workbook = parser.read(await file.arrayBuffer(), {sheetRows:5002});
+    } catch {
+      fail('The Excel workbook could not be opened.');
+    }
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    if (!sheet) fail('The Excel workbook contains no sheets.');
+    const rows = parser.utils.sheet_to_json(sheet,{header:1,blankrows:false});
+    const labels = rows.shift().map((cell) => String(cell ?? '').toLowerCase().replace(/[^a-z0-9]/g,''));
+    const rcColumn = labels.findIndex((label) => label === 'rcid' || label === 'rcnumber');
+    const unitsColumn = labels.indexOf('units');
+    if (rcColumn < 0 || rows.length > 5000) fail('Use a current register with an RC Id column and up to 5,000 rows.');
+    const monthNumber = month.split('-')[1];
+    const itemColumns = items.flatMap((item) => {
+      const normalized = item.toLowerCase();
+      const matches = labels.flatMap((label,index) =>
+        [normalized,normalized + monthNumber,normalized + Number(monthNumber)].includes(label) ? [index] : []);
+      if (matches.length > 1) fail('The selected month contains more than one ' + item + ' column.');
+      return matches.map((index) => [item,index]);
+    });
+    const result = new Map();
+    for (const row of rows) {
+      const rc = String(row[rcColumn] ?? '').trim();
+      if (!rc && /^(grand\s*)?total$/i.test(String(row[0] ?? '').trim())) continue;
+      if (!/^[0-9]{12}$/.test(rc) || result.has(rc)) fail('The register contains an invalid or duplicate RC number.');
+      const cell = row[unitsColumn];
+      const units = cell === '' || cell == null ? null : Number(cell);
+      if (units !== null && (!Number.isSafeInteger(units) || units < 0 || units > 999999)) fail('Units must be a whole member count.');
+      const amounts = {};
+      for (const [item,column] of itemColumns) {
+        if (row[column] == null || row[column] === '') continue;
+        amounts[item] = quantity(row[column]);
+        if (amounts[item] < 0) fail('Allotments cannot be negative.');
+      }
+      result.set(rc,{units,amounts});
+    }
+    if (!result.size) fail('The workbook contains no ration cards.');
+    return {rows:result,items:itemColumns.map(([item]) => item)};
+  }
+
+  function applyRegister(db, register, month, preview) {
+    const index = new Map(db.holders.map((card) => [card.rc,card]));
+    let added = 0;
+    for (const [rc, {units,amounts}] of register.rows) {
+      let holder = index.get(rc);
+      if (holder) {
+        const {issued} = profile(db,holder,month);
+        if (Object.entries(amounts).some(([item,kg]) => kg < issued[item])) fail('A new allotment is less than an amount already issued.');
+      } else {
+        added++;
+        if (!preview) {
+          holder = {id:'RC-' + crypto.randomUUID().replaceAll('-','').slice(0,12).toUpperCase(),
+            token:crypto.randomUUID(),rc,name:'Household ending ' + rc.slice(-4),mobile:'',family:'',kyc:false,allotments:{}};
+          db.holders.push(holder);
+        }
+      }
+      if (!preview) {
+        holder.units = units ?? holder.units;
+        holder.allotments[month] = {...emptyAmounts(),...holder.allotments[month],...amounts};
+      }
+    }
+    if (!preview) db.month = month;
+    return {count:register.rows.size,added,items:register.items,month};
   }
 
   async function parseReceipts(file) {
@@ -346,7 +463,7 @@
   }
 
   const staffInfo = ({password,...staff}) => staff;
-  const adminPaths = new Set(['staff','holders/save','sales/reverse','stock/adjust','stock/import']);
+  const adminPaths = new Set(['staff','holders/save','sales/reverse','stock/adjust','stock/import','holders/monthly']);
 
   async function request(path,data) {
     const url = new URL(path,'https://demo.invalid/');
@@ -357,7 +474,11 @@
     const month = url.searchParams.get('month') || today.slice(0,7);
     if (action === 'login') {
       const staff = db.staff.find((row) => row.id === data.id.trim().toLowerCase() && row.active);
-      if (!staff || data.password !== staff.password) fail('Check your demo staff ID and password.',401);
+      const password = String(data.password || '');
+      if (!staff || password.length > 256) fail('Check your staff ID and password.',401);
+      const [salt, digest] = shop ? staff.password.split(':') : [];
+      const valid = shop ? (await passwordDigest(password, salt)) === digest : password === staff.password;
+      if (!valid) fail('Check your staff ID and password.',401);
       sessionStorage.setItem(sessionKey,staff.id);
       return {staff:staffInfo(staff)};
     }
@@ -366,6 +487,16 @@
       sessionStorage.removeItem(sessionKey);
       return {ok:true};
     }
+    if (shop && action === 'holders/monthly') {
+      const period = monthValue(month);
+      const register = await parseRegister(data,period);
+      const preview = url.searchParams.get('preview') === '1';
+      const apply = (current) => {
+        requireStaff(current,true);
+        return applyRegister(current,register,period,preview);
+      };
+      return preview ? apply(read()) : mutate(apply);
+    }
     if (action === 'stock/import') {
       const deliveries = await parseReceipts(data);
       const preview = url.searchParams.get('preview') === '1';
@@ -373,11 +504,16 @@
       return preview ? apply(read()) : mutate(apply);
     }
     if (data !== undefined) {
+      if (shop && action === 'staff' && data.password) {
+        if (data.password.length < 12 || data.password.length > 256) fail('Use a password with 12 to 256 characters.');
+        const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+        data = {...data,password:salt + ':' + await passwordDigest(data.password, salt)};
+      }
       const handlers = {'holders/save':saveHolder,sales:issue,'sales/reverse':reverse,'stock/adjust':adjust,staff:saveStaff};
       if (!handlers[action]) fail('Action is unavailable.',404);
       return mutate((current) => ({id:handlers[action](current,data,requireStaff(current,adminPaths.has(action))),ok:true}));
     }
-    if (action === 'session') return {staff:staffInfo(staff),today,items};
+    if (action === 'session') return {staff:staffInfo(staff),today,items,month:shop ? db.month : today.slice(0,7)};
     if (action === 'dashboard') return {stock:balances(db),count:db.holders.length,recent:sales(db,'day',today).slice(0,10)};
     if (action === 'holder') return {holder:profile(db,findHolder(db,url.searchParams.get('key')),monthValue(month)),stock:balances(db)};
     if (action === 'holders') {
@@ -396,7 +532,8 @@
     requireStaff(db);
     if (!window.qrcode) fail('The QR generator could not load. Reload the demo and try again.');
     const code = window.qrcode(0,'M');
-    code.addData('STOCKROOM:' + findHolder(db,key).id);
+    const holder = findHolder(db,key);
+    code.addData('STOCKROOM:' + (holder.token || holder.id));
     code.make();
     return code.createDataURL(6,24);
   }
@@ -423,8 +560,8 @@
     add('Daily Sales',salesColumns,sales(db,'day',day));
     add('Monthly Sales',salesColumns,sales(db,'month',month));
     add('Monthly Totals',summaryColumns,summary(db,month));
-    add('Cardholders',['Cardholder ID','Name','RC Number','Mobile','Family Members','KYC'],db.holders.map((row) =>
-      [row.id,row.name,row.rc,row.mobile,row.family,row.kyc ? 'Done' : 'Not done']));
+    add('Cardholders',['Cardholder ID','Name','RC Number','Mobile','Family Count','Family Members','KYC'],db.holders.map((row) =>
+      [row.id,row.name,row.rc,row.mobile,row.units ?? row.family.split('\n').filter(Boolean).length,row.family,row.kyc ? 'Done' : 'Not done']));
     add('Allotments',['Month','Cardholder ID','Name','Item','Allotted kg','Issued kg','Pending kg'],db.holders.flatMap((row) =>
       Object.entries(row.allotments).flatMap(([period,allotment]) => {
         const {issued} = profile(db,row,period);
@@ -432,8 +569,8 @@
           issued[item]/1000,(allotment[item]-issued[item])/1000]);
       })));
     add('Stock Ledger',ledgerColumns,ledgerRows(db));
-    return library.writeFile(workbook,'Ration_Stockroom_Demo.xlsx');
+    return library.writeFile(workbook,shop ? 'Ration_Stockroom.xlsx' : 'Ration_Stockroom_Demo.xlsx');
   }
 
-  window.stockroomDemo = {request,qr,exportFile};
+  window.stockroomDemo = {request,qr,exportFile,shop,install,hasShop:() => Boolean(localStorage.getItem(shopKey))};
 })();

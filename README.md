@@ -1,7 +1,7 @@
-# Ration Stockroom Demo
+# Ration Stockroom on GitHub Pages
 
-[Open the live demo](https://yashdharmal21.github.io/ration-stockroom-demo/).
+The default page is an interactive demo until a shop register has been loaded into that browser. Open **Open shop register** or append `?shop=1` to load a private shop setup file. Shop records and edits stay in the browser profile. The site does not synchronize data across devices. Append `?demo=1` to see fictional records separately.
 
-This browser demo uses 358 fictional households named User 1 through User 358 and synthetic RC numbers such as DEMO-MH-0358. Demo data is saved in your browser. Each browser has its own copy. Use sample data only.
+Shop mode uses local staff sign-ins, per-card allotments, QR lookup, monthly Excel imports, and workbook exports. Use a trusted device, and retain your original setup file and regular Excel exports outside the browser.
 
-Choose **Use demo operator** to look up a household, issue ration and view daily and monthly sales. Choose **Use demo admin** to edit records, import a monthly stock receipt, or export the workbook. The manual demo sign-ins are operator1, operator2, operator3 and admin. The demo password is RationDemo-2026!.
+Vendored libraries: [SheetJS CE 0.20.3](https://docs.sheetjs.com/docs/getting-started/installation/standalone/) (Apache-2.0), [jsQR](https://github.com/cozmo/jsQR) (Apache-2.0), and [QR Code Generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT; see the script header).
