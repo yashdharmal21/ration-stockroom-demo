@@ -32,7 +32,7 @@ await copyFile(new URL('online.js',import.meta.url),new URL('online.js',assets))
 for (const path of ['initialize.html','initialize.js']) {
   await copyFile(new URL(path,import.meta.url),new URL(path,assets));
 }
-let page = await readFile(new URL('index.html',root),'utf8');
+let page = await readFile(new URL('offline.html',root),'utf8');
 page = page.replace('connect-src \'none\'','connect-src \'self\'')
   .replace('    <section class="login-intro">','    <section class="login-intro" hidden>')
   .replace('  <main id="login" class="login" hidden>','  <main id="login" class="login online-login" hidden>')
