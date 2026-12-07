@@ -1,0 +1,18 @@
+CREATE TABLE IF NOT EXISTS register_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  revision INTEGER NOT NULL DEFAULT 1,
+  payload BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  digest TEXT PRIMARY KEY,
+  staff TEXT NOT NULL,
+  credential_tag TEXT NOT NULL,
+  expires INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS login_attempts (
+  ip TEXT PRIMARY KEY,
+  count INTEGER NOT NULL,
+  until INTEGER NOT NULL
+);
