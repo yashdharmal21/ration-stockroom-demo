@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#153f38">
+  <title>Ration Stockroom</title>
+  <link rel="stylesheet" href="./app.css">
+  <script async src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+  <script defer src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+  <script defer src="./demo.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <main id="login" class="login" hidden>
+    <section class="login-intro">
+      <div class="brand"><span class="brand-mark">RS</span><span>Ration Stockroom</span></div>
+      <h1>Ration distribution<br>and inventory</h1>
+      <p>Track wheat, rice, jowar and sugar, from monthly stock receipts to household collection.</p>
+      <div class="intro-grain" aria-hidden="true">◒</div>
+    </section>
+    <section class="login-main">
+      <form id="login-form" class="login-form">
+        <h2>Staff sign-in</h2>
+        <label>Staff ID<input name="id" autocomplete="username" placeholder="Enter your staff ID" required></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" placeholder="Enter the demo password" required></label>
+        <button class="primary">Sign in</button>
+        <div class="demo-options">
+          <button type="button" data-demo-login="operator1">Use demo operator</button>
+          <button type="button" data-demo-login="admin">Use demo admin</button>
+        </div>
+        <p class="notice">Interactive demo with fictional records. Changes are saved in this browser. Use sample data only.</p>
+        <p id="login-error" class="form-error" role="alert"></p>
+      </form>
+    </section>
+  </main>
+
+  <div id="workspace" class="workspace" hidden>
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark">RS</span><span>Ration Stockroom<small>Shop management</small></span></div>
+      <nav aria-label="Main navigation">
+        <button type="button" data-page="overview"><span aria-hidden="true">◫</span>Overview</button>
+        <button type="button" data-page="issue"><span aria-hidden="true">⊞</span>Issue ration</button>
+        <button type="button" data-page="holders"><span aria-hidden="true">♙</span>Cardholders</button>
+        <button type="button" data-page="stock"><span aria-hidden="true">▤</span>Stock ledger</button>
+        <button type="button" data-page="reports"><span aria-hidden="true">▥</span>Sales sheets</button>
+        <button type="button" data-page="staff" data-admin><span aria-hidden="true">⚙</span>Staff access</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div><strong id="staff-name"></strong><span id="staff-role"></span></div>
+        <button id="logout" type="button">Sign out</button>
+      </div>
+    </aside>
+    <main class="main">
+      <header class="bar"><span>Demo workspace · Fictional records</span><time id="today"></time></header>
+      <div id="content" class="content"></div>
+    </main>
+  </div>
+
+  <dialog id="modal"><div id="modal-body"></div></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
