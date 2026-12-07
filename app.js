@@ -1,7 +1,7 @@
 'use strict';
 
 const $ = (selector) => document.querySelector(selector);
-const state = {page: 'overview', staff: null, today: '', day: '', month: '', key: '', camera: null, view: 0};
+const state = {page: 'overview', staff: null, today: '', day: '', month: '', key: '', camera: null, showReversed:false, view: 0};
 const content = $('#content');
 const modal = $('#modal');
 const number = new Intl.NumberFormat('en-IN', {maximumFractionDigits: 3});
@@ -527,22 +527,72 @@ function salesDownload(kind,filters) {
     '<button type="button" data-sales-export="'+kind+'">'+text+'</button>';
 }
 
+function undoSaleAction(row) {
+  if (row[12]==='Yes') return '—';
+  const visit=esc(row[2]);
+  return '<div class="actions"><button data-reverse="'+visit+'" data-item="'+esc(row[6])+'">Undo item</button>'+
+    '<button data-reverse="'+visit+'">Undo visit</button></div>';
+}
+
+function showSaleUndo(action,version) {
+  const item=action.dataset.item;
+  const title=item?'Undo '+item+'?':'Undo this visit?';
+  const detail=item?'The logged quantity for this item returns to its original stock pool.':
+    'Each quantity still active in this visit returns to its original stock pool.';
+  showModal(title,'<p>'+detail+' The reversal is saved in the audit history.</p>'+
+    '<form id="reverse"><label>Correction reason<textarea name="reason" maxlength="500" required></textarea></label>'+
+    '<p class="form-error" role="alert"></p><button class="primary">Confirm reversal</button></form>');
+  const form=$('#reverse');
+  form.addEventListener('submit',formAction(form,async data=>{
+    const result=await api('sales/reverse',{id:action.dataset.reverse,item,reason:data.get('reason')});
+    modal.close();
+    toast(result.lines?'Reversal saved. Stock and allotments updated.':'This entry was already reversed.');
+    await updateReports(version);
+  }));
+}
+
+async function showMonthReset(month,version) {
+  const plan=await api('sales/reset?'+query({month}));
+  if(state.view!==version || state.month!==month) return;
+  const summary='<p>'+esc(plan.visits)+' active visits and '+esc(plan.lines)+' lines in '+esc(month)+' (IST).</p>';
+  if(!plan.lines) {
+    showModal('Reset monthly sales',summary);
+    return;
+  }
+  const returns=plan.stock.length?sheet(['Scheme','Item','Stock to return (kg)'],
+    plan.stock.map(line=>[schemeName(line.scheme),line.item,kg(line.grams)])):
+    '<p>These entries have no issued quantities to return.</p>';
+  showModal('Reset '+month+' sales?',summary+returns+
+    '<p>This marks the selected month’s entries as reversed and restores pending allotments. Audit history stays available.</p>'+
+    '<form id="reset-month"><label>Type '+esc(month)+' to confirm<input name="confirm" autocomplete="off" required></label>'+
+    '<label>Correction reason<textarea name="reason" maxlength="500" required></textarea></label>'+
+    '<p class="form-error" role="alert"></p><button class="primary">Confirm monthly reset</button></form>');
+  const form=$('#reset-month');
+  form.addEventListener('submit',formAction(form,async data=>{
+    const applied=await api('sales/reset',{month,proof:plan.proof,...Object.fromEntries(data)});
+    modal.close();
+    toast(applied.visits+' visits reversed. Stock and allotments updated.');
+    await updateReports(version);
+  }));
+}
+
 async function updateReports(version) {
   const filters = {month:state.month, day:state.day};
   const result = await api('reports?' + query(filters));
   if (state.view !== version || filters.month !== state.month || filters.day !== state.day) return;
   const wrapper = $('#report-tables');
-  const signature = JSON.stringify(result);
+  const signature = JSON.stringify([result,state.showReversed]);
   if (wrapper.reportSignature === signature) return;
   wrapper.reportSignature = signature;
   const columns = [...result.columns, ...(admin() ? ['Action'] : [])];
-  const cells = (rows) => rows.map((row) => [...row, ...(admin() ? [row[12] === 'No' ?
-    '<button data-reverse="' + esc(row[2]) + '">Reverse visit</button>' : '—'] : [])]);
+  const cells = (rows) => rows.filter(row=>state.showReversed || row[12]==='No')
+    .map(row=>[...row,...(admin()?[undoSaleAction(row)]:[])]);
   const options = {html:admin() ? [result.columns.length] : []};
   const markup = '<section class="panel"><div class="section-head"><h2>Daily sales</h2><span class="muted">' +
     esc(state.day) + '</span>' + salesDownload('daily',filters) + '</div>' + sheet(columns,cells(result.daily),options) + '</section>' +
     '<section class="panel"><div class="section-head"><h2>Monthly sales</h2><span class="muted">' + esc(state.month) +
-    '</span>' + salesDownload('monthly',filters) + '</div>' + sheet(columns,cells(result.monthly),options) + '</section>' +
+    '</span>' + salesDownload('monthly',filters) + (admin()?
+      '<button data-reset-month="'+esc(filters.month)+'">Reset this month</button>':'') + '</div>' + sheet(columns,cells(result.monthly),options) + '</section>' +
     '<section class="panel"><h2>Allotment totals for ' + esc(state.month) + '</h2>' +
     sheet(['Month','Item','Allotted kg','Issued kg','Pending kg'], result.summary) + '</section>';
   wrapper.innerHTML = markup;
@@ -561,7 +611,8 @@ function reports(version) {
     admin() ? '<button class="primary" id="export">Download Excel</button>' : '') +
     '<div class="panel controls"><label>Sales day (IST)<input type="date" id="report-day" value="' + esc(state.day) +
     '"></label><label>Sales month (IST)<input type="month" id="report-month" value="' + esc(state.month) +
-    '"></label></div><div id="report-tables" class="report-tables"></div>';
+    '"></label><label class="inline"><input type="checkbox" id="report-audit"'+
+    (state.showReversed?' checked':'')+'> Show reversed entries</label></div><div id="report-tables" class="report-tables"></div>';
   bind('#export', 'click', () => exportFile('workbook'));
   const change = (key) => (event) => {
     if (event.target.value) {
@@ -571,24 +622,23 @@ function reports(version) {
   };
   bind('#report-day', 'change', change('day'));
   bind('#report-month', 'change', change('month'));
+  bind('#report-audit','change',event=>{
+    state.showReversed=event.target.checked;
+    updateReports(version).catch(error=>toast(error.message,true));
+  });
   bind('#report-tables', 'click', (event) => {
+    const reset=event.target.closest('[data-reset-month]');
+    if (reset) {
+      showMonthReset(reset.dataset.resetMonth,version).catch(error=>toast(error.message,true));
+      return;
+    }
     const download=event.target.closest('[data-sales-export]');
     if (download) {
       exportFile(download.dataset.salesExport);
       return;
     }
     const action = event.target.closest('[data-reverse]');
-    if (!action) return;
-    showModal('Reverse this visit?', '<p>All items issued in this visit will be returned to warehouse stock. The original rows stay in the report.</p>' +
-      '<form id="reverse"><label>Correction reason<textarea name="reason" required></textarea></label>' +
-      '<p class="form-error" role="alert"></p><button class="primary">Reverse visit</button></form>');
-    const form = $('#reverse');
-    form.addEventListener('submit', formAction(form, async (data) => {
-      await api('sales/reverse', {id:action.dataset.reverse,reason:data.get('reason')});
-      modal.close();
-      toast('Visit reversed. Stock and allotments updated.');
-      await updateReports(version);
-    }));
+    if (action) showSaleUndo(action,version);
   });
   return updateReports(version);
 }

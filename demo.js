@@ -208,9 +208,9 @@
   }
 
   function mutate(change) {
-    const operation = () => {
+    const operation = async () => {
       const db = read();
-      const result = change(db);
+      const result = await change(db);
       save(db);
       return result;
     };
@@ -240,8 +240,8 @@
     const allotted = allotments[month] || emptyAmounts();
     const issued = emptyAmounts();
     for (const visit of db.visits) {
-      if (visit.holder !== holder.id || visit.month !== month || visit.reversed) continue;
-      for (const line of visit.lines) issued[line.item] += line.grams;
+      if (visit.holder !== holder.id || visit.month !== month) continue;
+      for (const line of activeLines(visit)) issued[line.item] += line.grams;
     }
     return {...info,scheme:schemeFor(holder,month),familyCoverage:familyCoverage(info),allotted,issued};
   }
@@ -282,13 +282,64 @@
     return id;
   }
 
-  function reverse(db, data, staff) {
-    const visit = db.visits.find((row) => row.id === data.id);
-    if (!visit || visit.reversed) fail('This transaction is missing or already reversed.');
-    visit.reason = field(data.reason,'Correction reason',500);
-    visit.reversed = stamp();
-    visit.reversedBy = staff.id;
-    for (const line of visit.lines) if (line.grams) move(db,line.item,line.grams,visit.month,'Reversal',visit.id,staff.id,visit.scheme || 'Unassigned');
+  function activeLines(visit) {
+    return visit.reversed ? [] : visit.lines.filter(line=>!line.reversal);
+  }
+
+  function reverseLines(db,visit,lines,reason,staff,when) {
+    const scheme=visit.scheme || 'Unassigned';
+    for (const line of lines) {
+      line.reversal={when,by:staff.id,reason};
+      if (line.grams) move(db,line.item,line.grams,visit.month,'Reversal',visit.id,staff.id,scheme);
+    }
+  }
+
+  function reverse(db,data,staff) {
+    const visit=db.visits.find(row=>row.id===data.id);
+    if (!visit) fail('This transaction could not be found.',404);
+    const reason=field(data.reason,'Correction reason',500);
+    if (data.item!==undefined && !visit.lines.some(line=>line.item===data.item)) fail('This item is not part of the visit.',404);
+    const lines=activeLines(visit).filter(line=>data.item===undefined || line.item===data.item);
+    reverseLines(db,visit,lines,reason,staff,stamp());
+    return {lines:lines.length};
+  }
+
+  function monthlyResetTargets(db,month) {
+    return db.visits.filter(visit=>visit.stamp.slice(0,7)===month)
+      .map(visit=>({visit,lines:activeLines(visit)})).filter(target=>target.lines.length);
+  }
+
+  async function resetPlan(db,month) {
+    month=monthValue(month);
+    const targets=monthlyResetTargets(db,month);
+    const balances=new Map();
+    let lines=0;
+    for (const target of targets) {
+      const scheme=target.visit.scheme || 'Unassigned';
+      lines+=target.lines.length;
+      for (const line of target.lines) {
+        if (!line.grams) continue;
+        const key=scheme+'|'+line.item;
+        const entry=balances.get(key) || {scheme,item:line.item,grams:0};
+        entry.grams+=line.grams;
+        balances.set(key,entry);
+      }
+    }
+    const fingerprint=JSON.stringify(targets.map(({visit,lines})=>[visit.id,lines.map(line=>line.item)]));
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(month+':'+fingerprint));
+    const proof=Array.from(new Uint8Array(bytes),value=>value.toString(16).padStart(2,'0')).join('');
+    return {month,visits:targets.length,lines,stock:[...balances.values()],proof};
+  }
+
+  async function resetMonth(db,data,staff) {
+    const month=monthValue(data.month);
+    if (data.confirm!==month) fail('Type the selected sales month to confirm.');
+    const reason=field(data.reason,'Correction reason',500);
+    const plan=await resetPlan(db,month);
+    if (data.proof!==plan.proof) fail('Sales changed after the preview. Open a new preview.',409);
+    const when=stamp();
+    for (const {visit,lines} of monthlyResetTargets(db,month)) reverseLines(db,visit,lines,reason,staff,when);
+    return plan;
   }
 
   function saveHolder(db,data) {
@@ -346,10 +397,14 @@
       salesMonth: (visit) => visit.stamp.slice(0,7),
     }[property];
     return db.visits.slice().reverse().filter((visit) => !filter || periodOf(visit) === filter)
-      .flatMap((visit) => visit.lines.map((line) =>
-        [visit.stamp.slice(0,10),visit.month,visit.id,visit.holder,visit.name,visit.rc,line.item,line.grams / 1000,
-          line.status,visit.staff,visit.staffName,visit.stamp.slice(11,19),visit.reversed ? 'Yes' : 'No',
-          visit.reversedBy || '',visit.reason || '',visit.reversed || '',visit.scheme || 'Unassigned']));
+      .flatMap(visit=>visit.lines.map(line=>{
+        const correction=line.reversal;
+        const reversed=Boolean(visit.reversed || correction);
+        return [visit.stamp.slice(0,10),visit.month,visit.id,visit.holder,visit.name,visit.rc,line.item,line.grams/1000,
+          line.status,visit.staff,visit.staffName,visit.stamp.slice(11,19),reversed?'Yes':'No',
+          correction?.by || visit.reversedBy || '',correction?.reason || visit.reason || '',
+          correction?.when || visit.reversed || '',visit.scheme || 'Unassigned'];
+      }));
   }
 
   function summary(db,month) {
@@ -566,7 +621,7 @@
   }
 
   const staffInfo = ({password,...staff}) => staff;
-  const adminPaths = new Set(['staff','holders/save','sales/reverse','stock/adjust','stock/import','holders/monthly','stock/receipt','stock/allocate']);
+  const adminPaths = new Set(['staff','holders/save','sales/reverse','sales/reset','stock/adjust','stock/import','holders/monthly','stock/receipt','stock/allocate']);
 
   async function request(path,data) {
     const url = new URL(path,'https://demo.invalid/');
@@ -612,12 +667,16 @@
         const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
         data = {...data,password:salt + ':' + await passwordDigest(data.password, salt)};
       }
+      if (action==='sales/reset') return mutate(current=>resetMonth(current,data,requireStaff(current,true)));
       const handlers = {'holders/save':saveHolder,sales:issue,'sales/reverse':reverse,'stock/adjust':adjust,'stock/receipt':receiveStock,'stock/allocate':allocateStock,staff:saveStaff};
       if (!handlers[action]) fail('Action is unavailable.',404);
-      return mutate((current) => ({id:handlers[action](current,data,requireStaff(current,adminPaths.has(action))),ok:true}));
+      return mutate((current) => {
+        const result=handlers[action](current,data,requireStaff(current,adminPaths.has(action)));
+        return action==='sales/reverse'?{ok:true,...result}:{id:result,ok:true};
+      });
     }
     if (action === 'session') return {staff:staffInfo(staff),today,items,month:shop ? db.month : today.slice(0,7)};
-    if (action === 'dashboard') return {stock:balances(db),stockByScheme:stockBalances(db),count:db.holders.length,recent:sales(db,'day',today).slice(0,10)};
+    if (action === 'dashboard') return {stock:balances(db),stockByScheme:stockBalances(db),count:db.holders.length,recent:sales(db,'day',today).filter(row=>row[12]==='No').slice(0,10)};
     if (action === 'holder') {
       const holder=profile(db,findHolder(db,url.searchParams.get('key')),monthValue(month));
       return {holder,stock:balances(db,holder.scheme)};
@@ -628,6 +687,7 @@
         value.toLowerCase().includes(term))).sort((a,b) => a.name.localeCompare(b.name,undefined,{numeric:true}))
         .map(row=>({...row,familyCoverage:familyCoverage(row)}))};
     }
+    if (action === 'sales/reset') return resetPlan(db,month);
     if (action === 'reports') return {columns:salesColumns,daily:sales(db,'day',day),monthly:sales(db,'salesMonth',month),summary:summary(db,month)};
     if (action === 'ledger') return {columns:ledgerColumns,rows:ledgerRows(db),stockByScheme:stockBalances(db)};
     if (action === 'staff') return {rows:db.staff.map(staffInfo)};

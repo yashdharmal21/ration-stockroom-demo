@@ -1,7 +1,7 @@
 import XLSX from './xlsx.mjs';
 import {
   items, salesColumns, ledgerColumns, receiptColumns, summaryColumns, stockSchemes, schemeRates, familyCoverage, fail, stamp, monthValue,
-  findHolder, balances, stockBalances, profile, issue, reverse, saveHolder, adjust, saveStaff, sales, summary,
+  findHolder, balances, stockBalances, profile, issue, reverse, resetPlan, resetMonth, saveHolder, adjust, saveStaff, sales, summary,
   ledgerRows, parseRegister, applyRegister, parseReceipts, applyReceipts, receiveStock, allocateStock,
 } from './core.mjs';
 
@@ -15,7 +15,7 @@ const headers = {
 const importDigest = '445c1c0eb742c5be5622b36e57628662ae90e7a801b87587c10062fc80986417';
 const schemeImportDigest = '20da33aa3d73ff40e084a5a60a92c8269d5530b7603cf20f89f1f79dbc537d02';
 const staffInfo = ({password,...staff}) => staff;
-const admins = new Set(['staff','holders/save','sales/reverse','stock/adjust','stock/import','holders/monthly','stock/receipt','stock/allocate','workbook']);
+const admins = new Set(['staff','holders/save','sales/reverse','sales/reset','stock/adjust','stock/import','holders/monthly','stock/receipt','stock/allocate','workbook']);
 const epoch = () => Math.floor(Date.now()/1000);
 const hex = input => Array.from(new Uint8Array(input),byte=>byte.toString(16).padStart(2,'0')).join('');
 const bytes = value => Uint8Array.from(value.match(/../g),part=>parseInt(part,16));
@@ -228,7 +228,7 @@ async function api(request,env,url) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) fail('Choose a valid sales date.');
   if (request.method==='GET') {
     if (route==='session') return json({staff:staffInfo(staff),today,items,month});
-    if (route==='dashboard') return json({stock:balances(shared),stockByScheme:stockBalances(shared),count:shared.holders.length,recent:sales(shared,'day',today).slice(0,10)});
+    if (route==='dashboard') return json({stock:balances(shared),stockByScheme:stockBalances(shared),count:shared.holders.length,recent:sales(shared,'day',today).filter(row=>row[12]==='No').slice(0,10)});
     if (route==='holder') {
       const holder=profile(shared,findHolder(shared,url.searchParams.get('key')),month);
       return json({holder,stock:balances(shared,holder.scheme)});
@@ -238,6 +238,7 @@ async function api(request,env,url) {
       const rows=shared.holders.filter(h=>[h.id,h.rc,h.name,h.mobile,h.family].some(v=>String(v).toLowerCase().includes(term)));
       return json({rows:rows.sort((a,b)=>a.name.localeCompare(b.name)).map(({token,allotments,...holder})=>({...holder,familyCoverage:familyCoverage(holder)}))});
     }
+    if (route==='sales/reset') return json(await resetPlan(shared,month));
     if (route==='reports') return json({columns:salesColumns,daily:sales(shared,'day',day),monthly:sales(shared,'salesMonth',month),summary:summary(shared,month)});
     if (route==='ledger') return json({columns:ledgerColumns,rows:ledgerRows(shared),stockByScheme:stockBalances(shared)});
     if (route==='staff') return json({rows:shared.staff.map(staffInfo)});
@@ -257,6 +258,10 @@ async function api(request,env,url) {
       const apply=(current,operator)=>route==='stock/import'?{rows:applyReceipts(current,input,operator,preview)}:applyRegister(current,input,month,preview,url.searchParams.get('mode') || 'workbook');
       return json(preview?apply(shared,staff):await update(apply));
     }
+    if (route==='sales/reset') {
+      const info=await data(request);
+      return json(await update((current,operator)=>resetMonth(current,info,operator)));
+    }
     const actions={'sales':issue,'sales/reverse':reverse,'holders/save':saveHolder,'stock/adjust':adjust,'stock/receipt':receiveStock,'stock/allocate':allocateStock,'staff':saveStaff};
     if (Object.hasOwn(actions,route)) {
       let info=await data(request);
@@ -266,7 +271,7 @@ async function api(request,env,url) {
         info={...info,password:salt+':'+await passwordHash(info.password,salt)};
       }
       const id=await update((current,operator)=>actions[route](current,info,operator));
-      return json(route==='stock/receipt'?{ok:true,rows:id}:{ok:true,id});
+      return json(route==='stock/receipt'?{ok:true,rows:id}:route==='sales/reverse'?{ok:true,...id}:{ok:true,id});
     }
   }
   fail('Page or action could not be found.',404);
