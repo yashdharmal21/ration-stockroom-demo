@@ -254,7 +254,7 @@
   }
 
   function sales(db, property, filter) {
-    return db.visits.slice().reverse().filter((visit) => (property === 'day' ? visit.stamp.slice(0,10) : visit.month) === filter)
+    return db.visits.slice().reverse().filter((visit) => !filter || (property === 'day' ? visit.stamp.slice(0,10) : visit.month) === filter)
       .flatMap((visit) => visit.lines.map((line) =>
         [visit.stamp.slice(0,10),visit.month,visit.id,visit.holder,visit.name,visit.rc,line.item,line.grams / 1000,
           line.status,visit.staff,visit.staffName,visit.stamp.slice(11,19),visit.reversed ? 'Yes' : 'No',
@@ -382,7 +382,7 @@
     if (action === 'holder') return {holder:profile(db,findHolder(db,url.searchParams.get('key')),monthValue(month)),stock:balances(db)};
     if (action === 'holders') {
       const term = (url.searchParams.get('q') || '').trim().toLowerCase();
-      return {rows:db.holders.filter((row) => [row.id,row.rc,row.name,row.mobile].some((value) =>
+      return {rows:db.holders.filter((row) => [row.id,row.rc,row.name,row.mobile,row.family].some((value) =>
         value.toLowerCase().includes(term))).sort((a,b) => a.name.localeCompare(b.name,undefined,{numeric:true}))};
     }
     if (action === 'reports') return {columns:salesColumns,daily:sales(db,'day',day),monthly:sales(db,'month',month),summary:summary(db,month)};
@@ -419,14 +419,18 @@
       return library.writeFile(workbook,'Monthly_Stock_Template.xlsx');
     }
     add('Stock Balance',['Item','Available kg'],Object.entries(balances(db)).map(([item,value]) => [item,value/1000]));
+    add('All Sales',salesColumns,sales(db,'day',''));
     add('Daily Sales',salesColumns,sales(db,'day',day));
     add('Monthly Sales',salesColumns,sales(db,'month',month));
     add('Monthly Totals',summaryColumns,summary(db,month));
     add('Cardholders',['Cardholder ID','Name','RC Number','Mobile','Family Members','KYC'],db.holders.map((row) =>
       [row.id,row.name,row.rc,row.mobile,row.family,row.kyc ? 'Done' : 'Not done']));
-    add('Allotments',['Month','Cardholder ID','Name','Item','Allotted kg'],db.holders.flatMap((row) =>
-      Object.entries(row.allotments).flatMap(([period,allotment]) =>
-        items.map((item) => [period,row.id,row.name,item,allotment[item]/1000]))));
+    add('Allotments',['Month','Cardholder ID','Name','Item','Allotted kg','Issued kg','Pending kg'],db.holders.flatMap((row) =>
+      Object.entries(row.allotments).flatMap(([period,allotment]) => {
+        const {issued} = profile(db,row,period);
+        return items.map((item) => [period,row.id,row.name,item,allotment[item]/1000,
+          issued[item]/1000,(allotment[item]-issued[item])/1000]);
+      })));
     add('Stock Ledger',ledgerColumns,ledgerRows(db));
     return library.writeFile(workbook,'Ration_Stockroom_Demo.xlsx');
   }
